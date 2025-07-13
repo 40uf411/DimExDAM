@@ -30,9 +30,7 @@
 import torch
 import numpy as np
 
-
 _MODELS = {}
-
 
 def register_model(cls=None, *, name=None):
   """A decorator for registering model classes."""
@@ -52,10 +50,8 @@ def register_model(cls=None, *, name=None):
   else:
     return _register(cls)
 
-
 def get_model(name):
   return _MODELS[name]
-
 
 def get_sigmas(config):
   """Get sigmas --- the set of noise levels for SMLD from config files.
@@ -68,7 +64,6 @@ def get_sigmas(config):
     np.linspace(np.log(config.model.sigma_max), np.log(config.model.sigma_min), config.model.num_scales))
 
   return sigmas
-
 
 def get_ddpm_params(config):
   """Get betas and alphas --- parameters used in the original DDPM paper."""
@@ -94,7 +89,6 @@ def get_ddpm_params(config):
     'num_diffusion_timesteps': num_diffusion_timesteps
   }
 
-
 def create_model(config):
   """Create the score model."""
   model_name = config.model.name
@@ -102,7 +96,6 @@ def create_model(config):
   score_model = score_model.to(config.device)
   score_model = torch.nn.DataParallel(score_model)
   return score_model
-
 
 def get_model_fn(model, train=False):
   """Create a function to give the output of the score-based model.
@@ -135,13 +128,9 @@ def get_model_fn(model, train=False):
 
   return model_fn
 
-
-
-
 def to_flattened_numpy(x):
   """Flatten a torch tensor `x` and convert it to numpy."""
   return x.detach().cpu().numpy().reshape((-1,))
-
 
 def from_flattened_numpy(x, shape):
   """Form a torch tensor with the given `shape` from a flattened numpy array `x`."""
