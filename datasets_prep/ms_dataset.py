@@ -1,0 +1,261 @@
+import torch
+from torch.utils.data import Dataset
+from PIL import Image
+import torchvision.transforms as transforms
+import random
+import numpy as np
+
+
+class MSSliceDataset(Dataset):
+    """
+    Dataset for loading 2D slices from 3D data organized by direction.
+    Expects data_paths to be a dict with keys 'x', 'y', 'z', each containing lists of image paths.
+    """
+    def __init__(self, data_paths, crop_size=128, crops_per_image=5, scale_factor=1.0, 
+                 return_range='-11', deterministic=False, seed=42):
+        """
+        Args:
+            data_paths: dict with keys 'x', 'y', 'z', each containing list of image paths
+            crop_size: size of the square crop
+            crops_per_image: number of crops to extract per image
+            scale_factor: scaling factor for images before cropping
+            return_range: '01' for [0,1] range, '-11' for [-1,1] range
+            deterministic: if True, uses fixed random crops based on index
+            seed: random seed for deterministic mode
+        """
+        assert return_range in ['01', '-11'], "return_range must be '01' or '-11'"
+        assert all(key in data_paths for key in ['x', 'y', 'z']), "data_paths must contain 'x', 'y', 'z' keys"
+        
+        self.data_paths = data_paths
+        self.crop_size = crop_size
+        self.crops_per_image = crops_per_image
+        self.scale_factor = scale_factor
+        self.return_range = return_range
+        self.deterministic = deterministic
+        self.seed = seed
+        
+        # Create a flat list of (path, direction) tuples
+        self.all_paths = []
+        self.direction_map = {'x': 0, 'y': 1, 'z': 2}
+        
+        for direction, paths in data_paths.items():
+            for path in paths:
+                self.all_paths.append((path, self.direction_map[direction]))
+        
+        # Total number of images across all directions
+        self.num_images = len(self.all_paths)
+        
+        # Base transform without random operations
+        self.to_tensor = transforms.ToTensor()
+        
+        # Store random states for deterministic cropping
+        if self.deterministic:
+            self._precompute_random_params()
+    
+    def _precompute_random_params(self):
+        """Precompute random parameters for deterministic behavior"""
+        rng = np.random.RandomState(self.seed)
+        self.crop_params = {}
+        self.flip_params = {}
+        
+        for idx in range(len(self)):
+            img_idx = idx // self.crops_per_image
+            crop_idx = idx % self.crops_per_image
+            
+            if img_idx not in self.crop_params:
+                self.crop_params[img_idx] = []
+                self.flip_params[img_idx] = []
+            
+            # Store crop parameters and flip decision for each crop
+            if crop_idx < len(self.crop_params[img_idx]):
+                continue
+                
+            self.crop_params[img_idx].append({
+                'i': rng.rand(),
+                'j': rng.rand()
+            })
+            self.flip_params[img_idx].append(rng.rand() > 0.5)
+    
+    def __len__(self):
+        return self.num_images * self.crops_per_image
+    
+    def __getitem__(self, idx):
+        # Determine which image and which crop
+        img_idx = idx // self.crops_per_image
+        crop_idx = idx % self.crops_per_image
+        
+        # Get the image path and direction
+        img_path, direction = self.all_paths[img_idx]
+        
+        # Load and convert image
+        img = Image.open(img_path).convert('RGB')
+        
+        # Apply scaling if needed
+        if self.scale_factor != 1.0:
+            new_w = int(img.width * self.scale_factor)
+            new_h = int(img.height * self.scale_factor)
+            img = img.resize((new_w, new_h), Image.BICUBIC)
+        
+        width, height = img.size
+        if width < self.crop_size or height < self.crop_size:
+            raise ValueError(f"Image too small for cropping: {img.size} at {img_path}")
+        
+        # Get crop parameters
+        if self.deterministic:
+            # Use precomputed parameters
+            crop_param = self.crop_params[img_idx][crop_idx]
+            i = int(crop_param['i'] * (height - self.crop_size))
+            j = int(crop_param['j'] * (width - self.crop_size))
+            do_flip = self.flip_params[img_idx][crop_idx]
+        else:
+            # Random crop
+            i, j, h, w = transforms.RandomCrop.get_params(img, output_size=(self.crop_size, self.crop_size))
+            do_flip = random.random() > 0.5
+        
+        # Crop the image
+        img = img.crop((j, i, j + self.crop_size, i + self.crop_size))
+        
+        # Apply horizontal flip
+        if do_flip:
+            img = transforms.functional.hflip(img)
+        
+        # Convert to tensor
+        img = self.to_tensor(img)
+        
+        # Adjust range if needed
+        if self.return_range == '-11':
+            img = 2 * img - 1
+        
+        # Return image and direction label
+        return img, direction
+
+
+class MSSliceDatasetBalanced(Dataset):
+    """
+    Balanced version that ensures equal sampling from each direction.
+    """
+    def __init__(self, data_paths, crop_size=128, crops_per_image=5, scale_factor=1.0, 
+                 return_range='-11', deterministic=False, seed=42):
+        """
+        Args:
+            data_paths: dict with keys 'x', 'y', 'z', each containing list of image paths
+            crop_size: size of the square crop
+            crops_per_image: number of crops to extract per image
+            scale_factor: scaling factor for images before cropping
+            return_range: '01' for [0,1] range, '-11' for [-1,1] range
+            deterministic: if True, uses fixed random crops based on index
+            seed: random seed for deterministic mode
+        """
+        assert return_range in ['01', '-11'], "return_range must be '01' or '-11'"
+        assert all(key in data_paths for key in ['x', 'y', 'z']), "data_paths must contain 'x', 'y', 'z' keys"
+        
+        self.data_paths = data_paths
+        self.crop_size = crop_size
+        self.crops_per_image = crops_per_image
+        self.scale_factor = scale_factor
+        self.return_range = return_range
+        self.deterministic = deterministic
+        self.seed = seed
+        
+        self.direction_map = {'x': 0, 'y': 1, 'z': 2}
+        
+        # Find the maximum number of images in any direction
+        self.max_images_per_direction = max(len(paths) for paths in data_paths.values())
+        
+        # Total items will be balanced across directions
+        self.items_per_direction = self.max_images_per_direction * self.crops_per_image
+        
+        # Base transform without random operations
+        self.to_tensor = transforms.ToTensor()
+        
+        # Store random states for deterministic cropping
+        if self.deterministic:
+            self._precompute_random_params()
+    
+    def _precompute_random_params(self):
+        """Precompute random parameters for deterministic behavior"""
+        rng = np.random.RandomState(self.seed)
+        self.crop_params = {}
+        self.flip_params = {}
+        
+        for direction in ['x', 'y', 'z']:
+            self.crop_params[direction] = {}
+            self.flip_params[direction] = {}
+            
+            for img_idx in range(len(self.data_paths[direction])):
+                self.crop_params[direction][img_idx] = []
+                self.flip_params[direction][img_idx] = []
+                
+                for crop_idx in range(self.crops_per_image):
+                    self.crop_params[direction][img_idx].append({
+                        'i': rng.rand(),
+                        'j': rng.rand()
+                    })
+                    self.flip_params[direction][img_idx].append(rng.rand() > 0.5)
+    
+    def __len__(self):
+        # 3 directions * items per direction
+        return 3 * self.items_per_direction
+    
+    def __getitem__(self, idx):
+        # Determine direction and index within that direction
+        direction_idx = idx // self.items_per_direction
+        idx_within_direction = idx % self.items_per_direction
+        
+        # Get direction name
+        direction_name = ['x', 'y', 'z'][direction_idx]
+        direction_label = self.direction_map[direction_name]
+        
+        # Get the list of paths for this direction
+        paths = self.data_paths[direction_name]
+        num_images = len(paths)
+        
+        # If we've exhausted real images, cycle back (for balanced sampling)
+        img_idx = (idx_within_direction // self.crops_per_image) % num_images
+        crop_idx = idx_within_direction % self.crops_per_image
+        
+        # Get the image path
+        img_path = paths[img_idx]
+        
+        # Load and convert image
+        img = Image.open(img_path).convert('RGB')
+        
+        # Apply scaling if needed
+        if self.scale_factor != 1.0:
+            new_w = int(img.width * self.scale_factor)
+            new_h = int(img.height * self.scale_factor)
+            img = img.resize((new_w, new_h), Image.BICUBIC)
+        
+        width, height = img.size
+        if width < self.crop_size or height < self.crop_size:
+            raise ValueError(f"Image too small for cropping: {img.size} at {img_path}")
+        
+        # Get crop parameters
+        if self.deterministic:
+            # Use precomputed parameters
+            crop_param = self.crop_params[direction_name][img_idx][crop_idx]
+            i = int(crop_param['i'] * (height - self.crop_size))
+            j = int(crop_param['j'] * (width - self.crop_size))
+            do_flip = self.flip_params[direction_name][img_idx][crop_idx]
+        else:
+            # Random crop
+            i, j, h, w = transforms.RandomCrop.get_params(img, output_size=(self.crop_size, self.crop_size))
+            do_flip = random.random() > 0.5
+        
+        # Crop the image
+        img = img.crop((j, i, j + self.crop_size, i + self.crop_size))
+        
+        # Apply horizontal flip
+        if do_flip:
+            img = transforms.functional.hflip(img)
+        
+        # Convert to tensor
+        img = self.to_tensor(img)
+        
+        # Adjust range if needed
+        if self.return_range == '-11':
+            img = 2 * img - 1
+        
+        # Return image and direction label
+        return img, direction_label
+
