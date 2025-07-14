@@ -1,16 +1,39 @@
 # ---------------------------------------------------------------
-# Copyright (c) 2022, NVIDIA CORPORATION. All rights reserved.
-#
-# This work is licensed under the NVIDIA Source Code License
-# for Denoising Diffusion GAN. To view a copy of this license, see the LICENSE file.
+# Original code by NVIDIA CORPORATION, heavily modified by AAouf
 # ---------------------------------------------------------------
+import os
+import tempfile
 
+# Setting up comet ai logging
+custom_temp_dir = os.path.abspath("./temp")
+comet_cache_dir = os.path.abspath("./.comet-cache")
+comet_offline_dir = os.path.abspath("./.comet-offline")
+for directory in [custom_temp_dir, comet_cache_dir, comet_offline_dir]:
+    if not os.path.exists(directory):
+        os.makedirs(directory, exist_ok=True)
+
+tempfile.tempdir = custom_temp_dir
+os.environ["TMPDIR"] = custom_temp_dir
+os.environ["TEMP"] = custom_temp_dir
+os.environ["TMP"] = custom_temp_dir
+os.environ["COMET_API_KEY"] = "lSTeuxfDnMITPnT8IFHY2fyWt"
+os.environ["COMET_PROJECT"] = "2d3d-1disc"
+os.environ["COMET_WORKSPACE"] = "40uf411"
+os.environ["COMET_CACHE_DIR"] = comet_cache_dir
+os.environ["COMET_OFFLINE_DIRECTORY"] = comet_offline_dir
+try:
+    import comet_ml
+    print(f"Using Comet.ml temp dir: {custom_temp_dir}")
+    print(f"Using Comet.ml cache dir: {comet_cache_dir}")
+    print(f"Using Comet.ml offline dir: {comet_offline_dir}")
+except ImportError:
+    print("Comet ML not installed. Please install with: pip install comet_ml")
+    raise
 
 import argparse
 import torch
 import numpy as np
 
-import os
 
 import torch.nn as nn
 import torch.nn.functional as F
@@ -180,6 +203,102 @@ def sample_from_model(coefficients, generator, n_time, x_init, T, opt):
         
     return x
 
+def sample_from_model_3d(coefficients, generator, n_time, x_init, opt):
+    x = x_init
+    with torch.no_grad():
+        for i in reversed(range(n_time)):
+            t = torch.full((x.size(0),), i, dtype=torch.int64).to(x.device)
+            t_time = t
+            latent_z = torch.randn(x.size(0), opt.nz, device=x.device)
+            x_0 = generator(x, t_time, latent_z)
+            x_new = sample_posterior(coefficients, x_0, x, t)
+            x = x_new.detach()
+    return x
+
+#%% comet utils
+def get_model_grad_stats(model):
+    total2 = 0.0
+    count = 0
+    per_layer = {}
+    for name, p in model.named_parameters():
+        if p.grad is None:
+            continue
+        # L2-norm of this param
+        norm = p.grad.data.norm(2).item()
+        total2 += norm**2
+        count += 1
+        if name.endswith(".weight") or name.endswith(".bias"):
+            layer = name.rsplit(".", 2)[-2]
+            per_layer.setdefault(layer, []).append(norm)
+    import math
+    avg_norm = math.sqrt(total2) / max(1, count)
+    layer_norms = {L: sum(vals)/len(vals) for L, vals in per_layer.items()}
+    return avg_norm, layer_norms
+
+def log_comet_metrics(experiment, metrics, step):
+    """Log metrics to Comet.ml"""
+    if experiment:
+        for key, value in metrics.items():
+            experiment.log_metric(key, value, step=step)
+
+def log_comet_gradients(experiment, models, step):
+    """Log gradients to Comet.ml"""
+    if experiment:
+        for name, model in models.items():
+            g_grad_norm, g_layer_grads = get_model_grad_stats(model)
+            experiment.log_metric(f"{name}_grad_norm_epoch", g_grad_norm, step=step)
+            for layer, norm in g_layer_grads.items():
+                experiment.log_metric(f"{name}_layer_{layer}_grad_epoch", norm, step=step)
+
+def log_comet_models(experiment, netG, exp_path, epoch):
+    """Log model parameters to Comet.ml"""
+    torch.save(netG.state_dict(), os.path.join(exp_path, f'netG_{epoch}.pth'))
+    if experiment:
+        experiment.log_model(f"netG_epoch_{epoch}", os.path.join(exp_path, f'netG_{epoch}.pth'))
+
+def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, epoch, real_images):
+    # save fake images
+    from score_sde.models.utils import create_random_3d_noise
+    with torch.no_grad():
+        x0 = create_random_3d_noise(
+            args.batch_size, args.num_channels,
+            args.image_size, args.image_size, args.image_size,
+            device
+        )
+        fake = sample_from_model_3d(pos_coeff, netG, args.num_timesteps, x0, args)
+        BS = args.batch_size
+        S = 25  # slices per axis in the grid
+        for i in range(BS):
+            vol = fake[i]  # shape [C, D, H, W]
+            grids = {}
+            for axis, dim in zip(("depth","height","width"), (1,2,3)):
+                idx = torch.linspace(0, vol.shape[dim]-1, S, device=device).long()
+                slices = []
+                for j in range(S):
+                    if dim == 1:  # depth axis - slice along D dimension
+                        slice_2d = vol[:, idx[j], :, :]  # [C, H, W]
+                    elif dim == 2:  # height axis - slice along H dimension  
+                        slice_2d = vol[:, :, idx[j], :]  # [C, D, W]
+                    else:  # width axis - slice along W dimension
+                        slice_2d = vol[:, :, :, idx[j]]  # [C, D, H]
+                    slices.append(slice_2d)
+                grids[axis] = torchvision.utils.make_grid(slices, nrow=5, normalize=True)
+            for axis, grid in grids.items():
+                arr = grid.permute(1,2,0).cpu().numpy()
+                path = os.path.join(exp_path, f'gen_sample_{i}_epoch_{axis}.png')
+                torchvision.utils.save_image(grid, path, normalize=True)
+                experiment.log_image(arr, name=f"{axis}_sample_{i}")
+    # save the real images
+    if len(real_images.shape) == 4:
+        real_images = real_images.squeeze()
+    # real images now of shape [B, H, W]
+    # create a grid then save to comet
+    grid = torchvision.utils.make_grid(real_images, nrow=5, normalize=True)
+    arr = grid.permute(1,2,0).cpu().numpy()
+    path = os.path.join(exp_path, f'real_images.png')
+    torchvision.utils.save_image(grid, path, normalize=True)
+    experiment.log_image(arr, name=f"real_images")
+
 #%%
 def train(rank, gpu, args):
     from score_sde.models.discriminator import Discriminator_small, Discriminator_large
@@ -191,6 +310,10 @@ def train(rank, gpu, args):
     torch.cuda.manual_seed(args.seed + rank)
     torch.cuda.manual_seed_all(args.seed + rank)
     device = torch.device('cuda:{}'.format(gpu))
+    
+    experiment = comet_ml.Experiment(project_name=os.environ.get("COMET_PROJECT"),workspace=os.environ.get("COMET_WORKSPACE"))
+    experiment.log_parameters(vars(args))
+    experiment.set_name(args.dataset)
     
     batch_size = args.batch_size
     
@@ -306,35 +429,30 @@ def train(rank, gpu, args):
                 errG.backward()
                 optimizerG.step()
                 global_step += 1
-                if iteration % 100 == 0:
+                if iteration % 50 == 0:
                     if rank == 0:
-                        print('epoch {} iteration{}, G Loss: {}, D Loss: {}'.format(epoch,iteration, errG.item(), errD.item()))
-        
+                        # print('epoch {} iteration{}, G Loss: {}, D Loss: {}'.format(epoch,iteration, errG.item(), errD.item()))
+                        log_comet_metrics(experiment, {
+                            "G Loss": errG.item(),
+                            "D-real Loss": errD_real.item(),
+                            "D-fake Loss": errD_fake.item()
+                        }, iteration)
+            x_tp2 = x_pos_sample.detach() # type: ignore
         if not args.no_lr_decay:
             schedulerG.step()
             schedulerD.step()
-        
         # end of epoch
         if rank == 0:
-            if epoch % 10 == 0:
-                torchvision.utils.save_image(x_pos_sample, os.path.join(exp_path, 'xpos_epoch_{}.png'.format(epoch)), normalize=True)
-            x_t_1 = torch.randn_like(real_data)
-            fake_sample = sample_from_model(pos_coeff, netG, args.num_timesteps, x_t_1, T, args)
-            torchvision.utils.save_image(fake_sample, os.path.join(exp_path, 'sample_discrete_epoch_{}.png'.format(epoch)), normalize=True)
             if args.save_content:
                 if epoch % args.save_content_every == 0:
-                    print('Saving content.')
-                    content = {'epoch': epoch + 1, 'global_step': global_step, 'args': args,
-                               'netG_dict': netG.state_dict(), 'optimizerG': optimizerG.state_dict(),
-                               'schedulerG': schedulerG.state_dict(), 'netD_dict': netD.state_dict(),
-                               'optimizerD': optimizerD.state_dict(), 'schedulerD': schedulerD.state_dict()}
-                    torch.save(content, os.path.join(exp_path, 'content.pth'))
+                    save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, epoch, real_data) # type: ignore
             if epoch % args.save_ckpt_every == 0:
                 if args.use_ema:
-                    optimizerG.swap_parameters_with_ema(store_params_in_ema=True)
+                    optimizerG.swap_parameters_with_ema(store_params_in_ema=True) # type: ignore
                 torch.save(netG.state_dict(), os.path.join(exp_path, 'netG_{}.pth'.format(epoch)))
+                log_comet_models(experiment, netG, exp_path, epoch)
                 if args.use_ema:
-                    optimizerG.swap_parameters_with_ema(store_params_in_ema=True)
+                    optimizerG.swap_parameters_with_ema(store_params_in_ema=True) # type: ignore
 
 
 def init_processes(rank, size, fn, args):
