@@ -260,11 +260,7 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_co
     # save fake images
     from score_sde.models.utils import create_random_3d_noise
     with torch.no_grad():
-        x0 = create_random_3d_noise(
-            args.batch_size, args.num_channels,
-            args.image_size, args.image_size, args.image_size,
-            device
-        )
+        x0 = create_random_3d_noise(args.batch_size, args.num_channels, args.image_size, args.image_size, args.image_size, device)
         fake = sample_from_model_3d(pos_coeff, netG, args.num_timesteps, x0, args)
         BS = args.batch_size
         S = 25  # slices per axis in the grid
@@ -474,7 +470,6 @@ def cleanup():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser('ddgan parameters')
     parser.add_argument('--seed', type=int, default=1024, help='seed used for initialization')
-    parser.add_argument('--exp', default='experiment_illite_128', help='name of experiment')
 
     parser.add_argument('--resume', action='store_true',default=False)
     
