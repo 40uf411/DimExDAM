@@ -12,7 +12,7 @@ class MSSliceDataset(Dataset):
     Expects data_paths to be a dict with keys 'x', 'y', 'z', each containing lists of image paths.
     """
     def __init__(self, data_paths, crop_size=128, crops_per_image=5, scale_factor=1.0, 
-                 return_range='-11', deterministic=False, seed=42):
+                 return_range='-11', deterministic=False, seed=42, grayscale=True):
         """
         Args:
             data_paths: dict with keys 'x', 'y', 'z', each containing list of image paths
@@ -33,7 +33,8 @@ class MSSliceDataset(Dataset):
         self.return_range = return_range
         self.deterministic = deterministic
         self.seed = seed
-        
+        self.grayscale = grayscale
+
         # Create a flat list of (path, direction) tuples
         self.all_paths = []
         self.direction_map = {'x': 0, 'y': 1, 'z': 2}
@@ -126,6 +127,10 @@ class MSSliceDataset(Dataset):
         if self.return_range == '-11':
             img = 2 * img - 1
         
+        # Convert to grayscale if needed
+        if self.grayscale:
+            img = transforms.functional.rgb_to_grayscale(img, num_output_channels=1)
+            
         # Return image and direction label
         return img, direction
 
