@@ -419,10 +419,10 @@ def train(rank, gpu, args):
                     p.requires_grad = False
                 netG.zero_grad()
                 latent_z = torch.randn(batch_size, nz, device=device)
-                x_0_predict = netG(x_tp2.detach(), t, latent_z)
-                x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t)
+                x_0_predict = netG(x_tp2.detach(), t_fake, latent_z)
+                x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t_fake)
                 x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(x_tp2, x_pos_sample, num_slices_per_direction=5, shuffle=True)
-                output = netD(x_pos_sample_slices, t, slice_directions, x_0_tp2_slices.detach()).view(-1)
+                output = netD(x_pos_sample_slices, t_fake, slice_directions, x_0_tp2_slices.detach()).view(-1)
                 errG = F.softplus(-output)
                 errG = errG.mean()
                 errG.backward()
