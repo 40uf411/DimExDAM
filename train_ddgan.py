@@ -322,9 +322,9 @@ def train(rank, gpu, args):
     netG = NCSNpp(args).to(device)
 
     if args.image_size < 64:
-        netD = Discriminator_small(nc=2 * args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=nn.LeakyReLU(0.2)).to(device)
+        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=nn.LeakyReLU(0.2)).to(device)
     else:
-        netD = Discriminator_large(nc=2 * args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=nn.LeakyReLU(0.2)).to(device)
+        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=nn.LeakyReLU(0.2)).to(device)
     
     broadcast_params(netG.parameters())
     broadcast_params(netD.parameters())
