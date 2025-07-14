@@ -256,7 +256,7 @@ def log_comet_models(experiment, netG, exp_path, epoch):
     if experiment:
         experiment.log_model(f"netG_epoch_{epoch}", os.path.join(exp_path, f'netG_{epoch}.pth'))
 
-def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, epoch, real_images):
+def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, step, real_images):
     # save fake images
     from score_sde.models.utils import create_random_3d_noise
     with torch.no_grad():
@@ -281,19 +281,18 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_co
                 grids[axis] = torchvision.utils.make_grid(slices, nrow=5, normalize=True)
             for axis, grid in grids.items():
                 arr = grid.permute(1,2,0).cpu().numpy()
-                path = os.path.join(exp_path, f'gen_sample_{i}_epoch_{axis}.png')
+                path = os.path.join(exp_path, f'gen_sample_{i}_step_{step}_{axis}.png')
                 torchvision.utils.save_image(grid, path, normalize=True)
-                experiment.log_image(arr, name=f"{axis}_sample_{i}")
+                experiment.log_image(arr, name=f"{axis}_sample_{i}_step_{step}")
     # save the real images
     if len(real_images.shape) == 4:
         real_images = real_images.squeeze()
     # real images now of shape [B, H, W]
     # create a grid then save to comet
-    grid = torchvision.utils.make_grid(real_images, nrow=5, normalize=True)
-    arr = grid.permute(1,2,0).cpu().numpy()
+    grid = torchvision.utils.make_grid(real_images, nrow=5, normalize=True).cpu().numpy()
     path = os.path.join(exp_path, f'real_images.png')
     torchvision.utils.save_image(grid, path, normalize=True)
-    experiment.log_image(arr, name=f"real_images")
+    experiment.log_image(grid, name=f"real_images")
 
 #%%
 def train(rank, gpu, args):
@@ -374,6 +373,7 @@ def train(rank, gpu, args):
     else:
         global_step, epoch, init_epoch = 0, 0, 0
     
+    step = 0
     for epoch in range(init_epoch, args.num_epoch+1):
         train_sampler.set_epoch(epoch)
         # start of epoch
@@ -428,15 +428,16 @@ def train(rank, gpu, args):
                 errG.backward()
                 optimizerG.step()
                 global_step += 1
-                if iteration % 50 == 0:
+                if iteration % 5 == 0:
                     if rank == 0:
                         # print('epoch {} iteration{}, G Loss: {}, D Loss: {}'.format(epoch,iteration, errG.item(), errD.item()))
                         log_comet_metrics(experiment, {
                             "G Loss": errG.item(),
                             "D-real Loss": errD_real.item(),
                             "D-fake Loss": errD_fake.item()
-                        }, iteration)
+                        }, step)
             x_tp2 = x_pos_sample.detach() # type: ignore
+            step += 1
         if not args.no_lr_decay:
             schedulerG.step()
             schedulerD.step()
@@ -444,7 +445,7 @@ def train(rank, gpu, args):
         if rank == 0:
             if args.save_content:
                 if epoch % args.save_content_every == 0:
-                    save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, epoch, real_data) # type: ignore
+                    save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, step, real_data) # type: ignore
             if epoch % args.save_ckpt_every == 0:
                 if args.use_ema:
                     optimizerG.swap_parameters_with_ema(store_params_in_ema=True) # type: ignore
