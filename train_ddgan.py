@@ -482,7 +482,7 @@ if __name__ == '__main__':
     parser.add_argument('--beta_max', type=float, default=20., help='beta_max for diffusion')
     
     
-    parser.add_argument('--num_channels_dae', type=int, default=128, help='number of initial channels in denosing model')
+    parser.add_argument('--num_channels_dae', type=int, default=32, help='number of initial channels in denosing model')
     parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
     parser.add_argument('--ch_mult', nargs='+', type=int, help='channel multiplier', default=[1, 1, 2, 2, 4, 4]) # try 1 2 4 8
     parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
@@ -504,7 +504,7 @@ if __name__ == '__main__':
 
     #generator and training
     parser.add_argument('--exp', default='experiment_illite_128', help='name of experiment')
-    parser.add_argument('--crops_per_image', type=int, default=1, help='number of crops per image')
+    parser.add_argument('--crops_per_image', type=int, default=10, help='number of crops per image')
     parser.add_argument('--scale_factor', type=float, default=1.0, help='scale factor for image resizing')
     parser.add_argument('--dataset', type=str, default='2d3d_illite', help='name of the dataset')
     parser.add_argument('--data_paths', help='paths to the images of dataset', default={
