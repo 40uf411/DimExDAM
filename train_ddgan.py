@@ -313,8 +313,8 @@ def train(rank, gpu, args):
     
     experiment = comet_ml.Experiment(project_name=os.environ.get("COMET_PROJECT"),workspace=os.environ.get("COMET_WORKSPACE"))
     experiment.log_parameters(vars(args))
-    experiment.set_name(args.dataset)
-    
+    experiment.set_name(args.exp)
+
     batch_size = args.batch_size
     
     nz = args.nz #latent dimension
@@ -384,6 +384,8 @@ def train(rank, gpu, args):
         for t_value in reversed(range(args.num_timesteps)):
             t = torch.full((args.batch_size,), t_value, dtype=torch.int64, device=device)
             x_tp2 = create_random_3d_noise(args.batch_size, args.num_channels, args.image_size, args.image_size, args.image_size, device)
+            x_pos_sample = x_tp2.clone()
+            real_data = None
             for iteration, (x, y) in enumerate(data_loader):
                 for p in netD.parameters():  
                     p.requires_grad = True  
@@ -412,7 +414,7 @@ def train(rank, gpu, args):
                 errD_fake = F.softplus(output)
                 errD_fake = errD_fake.mean()
                 errD_fake.backward()
-                errD = errD_real + errD_fake
+                # errD = errD_real + errD_fake
                 optimizerD.step()
                 
                 #update G
@@ -472,7 +474,8 @@ def cleanup():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser('ddgan parameters')
     parser.add_argument('--seed', type=int, default=1024, help='seed used for initialization')
-    
+    parser.add_argument('--exp', default='experiment_illite_128', help='name of experiment')
+
     parser.add_argument('--resume', action='store_true',default=False)
     
     parser.add_argument('--image_size', type=int, default=128, help='size of image')
@@ -509,10 +512,11 @@ if __name__ == '__main__':
     parser.add_argument('--scale_factor', type=float, default=1.0, help='scale factor for image resizing')
     parser.add_argument('--dataset', type=str, default='2d3d_illite', help='name of the dataset')
     parser.add_argument('--data_paths', help='paths to the images of dataset', default={
-        'x': ['image_x.png'],
-        'y': ['image_y.png'],
-        'z': ['image_z.png']
+        'x': ['/export/home/aaouf/workspace/images/illite_slices/slice_xy_center.tiff'],
+        'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
+        'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
     })
+
     parser.add_argument('--nz', type=int, default=100)
     parser.add_argument('--num_timesteps', type=int, default=2)
 
