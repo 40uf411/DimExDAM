@@ -285,14 +285,16 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_co
                 torchvision.utils.save_image(grid, path, normalize=True)
                 experiment.log_image(arr, name=f"{axis}_sample_{i}_step_{step}")
     # save the real images
-    if len(real_images.shape) == 4:
-        real_images = real_images.squeeze()
-    # real images now of shape [B, H, W]
-    # create a grid then save to comet
-    grid = torchvision.utils.make_grid(real_images, nrow=5, normalize=True).cpu().numpy()
-    path = os.path.join(exp_path, f'real_images.png')
-    torchvision.utils.save_image(grid, path, normalize=True)
-    experiment.log_image(grid, name=f"real_images")
+    if len(real_images.shape) == 3:
+        real_images = real_images.unsqueeze(1)  # [4, 64, 64] → [4, 1, 64, 64]
+
+    grid = torchvision.utils.make_grid(real_images, nrow=5, normalize=True)
+    path = os.path.join(exp_path, f'real_images_step_{step}.png')
+    torchvision.utils.save_image(grid, path)
+
+    # For comet
+    grid_numpy = grid.cpu().numpy()
+    experiment.log_image(grid_numpy, name=f"real_images_step_{step}")
 
 #%%
 def train(rank, gpu, args):
