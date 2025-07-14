@@ -17,15 +17,10 @@ import torch.nn.functional as F
 import torch.optim as optim
 import torchvision
 
-import torchvision.transforms as transforms
-
 from datasets_prep.ms_dataset import MSSliceDataset
-
 
 from torch.multiprocessing import Process
 import torch.distributed as dist
-from torch.utils.data import Dataset
-from PIL import Image
 import shutil
 
 def copy_source(file, output_dir):
@@ -289,7 +284,7 @@ def train(rank, gpu, args):
                 latent_z = torch.randn(batch_size, nz, device=device)
                 x_0_predict = netG(x_tp2.detach(), t, latent_z)
                 x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t)
-                x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(x_tp2, x_pos_sample, num_slices_per_direction=10, shuffle=True)
+                x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(x_tp2, x_pos_sample, num_slices_per_direction=5, shuffle=True)
                 output = netD(x_pos_sample_slices, t, slice_directions, x_0_tp2_slices.detach()).view(-1)
                 errD_fake = F.softplus(output)
                 errD_fake = errD_fake.mean()
@@ -304,7 +299,7 @@ def train(rank, gpu, args):
                 latent_z = torch.randn(batch_size, nz, device=device)
                 x_0_predict = netG(x_tp2.detach(), t, latent_z)
                 x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t)
-                x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(x_tp2, x_pos_sample, num_slices_per_direction=10, shuffle=True)
+                x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(x_tp2, x_pos_sample, num_slices_per_direction=5, shuffle=True)
                 output = netD(x_pos_sample_slices, t, slice_directions, x_0_tp2_slices.detach()).view(-1)
                 errG = F.softplus(-output)
                 errG = errG.mean()
@@ -394,6 +389,7 @@ if __name__ == '__main__':
     parser.add_argument('--exp', default='experiment_illite_128', help='name of experiment')
     parser.add_argument('--crops_per_image', type=int, default=1, help='number of crops per image')
     parser.add_argument('--scale_factor', type=float, default=1.0, help='scale factor for image resizing')
+    parser.add_argument('--dataset', type=str, default='2d3d_illite', help='name of the dataset')
     parser.add_argument('--data_paths', help='paths to the images of dataset', default={
         'x': ['image_x.png'],
         'y': ['image_y.png'],
