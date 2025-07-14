@@ -378,7 +378,7 @@ def train(rank, gpu, args):
         train_sampler.set_epoch(epoch)
         # start of epoch
         for t_value in reversed(range(args.num_timesteps)):
-            t = torch.full((args.batch_size,), t_value, dtype=torch.int64, device=device)
+            t_real = torch.full((args.batch_size,), t_value, dtype=torch.int64, device=device)
             x_tp2 = create_random_3d_noise(args.batch_size, args.num_channels, args.image_size, args.image_size, args.image_size, device)
             x_pos_sample = x_tp2.clone()
             real_data = None
@@ -389,9 +389,9 @@ def train(rank, gpu, args):
                 # train with real
                 real_data = x.to(device, non_blocking=True)
                 real_labels = y.to(device, non_blocking=True)
-                x_t, x_tp1 = q_sample_pairs(coeff, real_data, t)
+                x_t, x_tp1 = q_sample_pairs(coeff, real_data, t_real)
                 x_t.requires_grad = True
-                D_real = netD(x_t, t, real_labels, x_tp1.detach()).view(-1)
+                D_real = netD(x_t, t_real, real_labels, x_tp1.detach()).view(-1)
                 errD_real = F.softplus(-D_real)
                 errD_real = errD_real.mean()
                 errD_real.backward(retain_graph=True)
@@ -403,10 +403,11 @@ def train(rank, gpu, args):
                 
                 # train with fake
                 latent_z = torch.randn(batch_size, nz, device=device)
-                x_0_predict = netG(x_tp2.detach(), t, latent_z)
-                x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t)
+                t_fake = torch.full((args.batch_size*5*3,), t_value, dtype=torch.int64, device=device)
+                x_0_predict = netG(x_tp2.detach(), t_fake, latent_z)
+                x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t_fake)
                 x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(x_tp2, x_pos_sample, num_slices_per_direction=5, shuffle=True)
-                output = netD(x_pos_sample_slices, t, slice_directions, x_0_tp2_slices.detach()).view(-1)
+                output = netD(x_pos_sample_slices, t_fake, slice_directions, x_0_tp2_slices.detach()).view(-1)
                 errD_fake = F.softplus(output)
                 errD_fake = errD_fake.mean()
                 errD_fake.backward()
