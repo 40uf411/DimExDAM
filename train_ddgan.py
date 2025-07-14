@@ -183,7 +183,7 @@ def sample_posterior(coefficients, x_0,x_t, t):
         
         nonzero_mask = (1 - (t == 0).type(torch.float32))
 
-        return mean + nonzero_mask[:,None,None,None] * torch.exp(0.5 * log_var) * noise
+        return mean + nonzero_mask[:,None,None,None,None] * torch.exp(0.5 * log_var) * noise
             
     sample_x_pos = p_sample(x_0, x_t, t)
     
@@ -473,7 +473,7 @@ if __name__ == '__main__':
 
     parser.add_argument('--resume', action='store_true',default=False)
     
-    parser.add_argument('--image_size', type=int, default=128, help='size of image')
+    parser.add_argument('--image_size', type=int, default=64, help='size of image')
     parser.add_argument('--num_channels', type=int, default=1, help='channel of image')
     parser.add_argument('--centered', action='store_false', default=True, help='-1,1 scale')
     parser.add_argument('--use_geometric', action='store_true',default=False)
