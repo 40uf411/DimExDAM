@@ -4,6 +4,8 @@
 import os
 import tempfile
 
+os.environ['TORCH_CUDA_ARCH_LIST'] = "8.0;8.6"
+
 # Setting up comet ai logging
 custom_temp_dir = os.path.abspath("./temp")
 comet_cache_dir = os.path.abspath("./.comet-cache")
@@ -422,6 +424,8 @@ def train(rank, gpu, args):
                 optimizerD.step()
                 
                 #update G
+                if iteration % args.discriminator_update_frequency == 0:
+                    continue
                 for p in netD.parameters():
                     p.requires_grad = False
                 netG.zero_grad()
@@ -461,7 +465,6 @@ def train(rank, gpu, args):
                 log_comet_models(experiment, netG, exp_path, epoch)
                 if args.use_ema:
                     optimizerG.swap_parameters_with_ema(store_params_in_ema=True) # type: ignore
-
 
 def init_processes(rank, size, fn, args):
     """ Initialize the distributed environment. """
@@ -536,6 +539,7 @@ if __name__ == '__main__':
     parser.add_argument('--beta1', type=float, default=0.5, help='beta1 for adam')
     parser.add_argument('--beta2', type=float, default=0.9, help='beta2 for adam')
     parser.add_argument('--no_lr_decay', action='store_true', default=False)
+    parser.add_argument('--discriminator_update_frequency', type=int, default=5, help='how many iterations to update discriminator')
 
     parser.add_argument('--use_ema', action='store_true', default=True, help='use EMA or not')
     parser.add_argument('--ema_decay', type=float, default=0.999, help='decay rate for EMA')
