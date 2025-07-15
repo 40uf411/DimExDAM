@@ -291,9 +291,14 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_co
     grid = torchvision.utils.make_grid(real_images, nrow=5, normalize=True)
     path = os.path.join(exp_path, f'real_images_step_{step}.png')
     torchvision.utils.save_image(grid, path)
-
-    # For comet
+    # For comet - ensure proper format
     grid_numpy = grid.cpu().numpy()
+    if grid_numpy.shape[0] in [1, 3]:  # CHW format
+        grid_numpy = np.transpose(grid_numpy, (1, 2, 0))
+    if grid_numpy.shape[2] == 1:  # Grayscale
+        grid_numpy = grid_numpy.squeeze(2)
+    grid_numpy = (grid_numpy * 255).astype(np.uint8)
+
     experiment.log_image(grid_numpy, name=f"real_images_step_{step}")
 
 #%%
@@ -436,7 +441,8 @@ def train(rank, gpu, args):
                         log_comet_metrics(experiment, {
                             "G Loss": errG.item(),
                             "D-real Loss": errD_real.item(),
-                            "D-fake Loss": errD_fake.item()
+                            "D-fake Loss": errD_fake.item(),
+                            "Gradient Penalty": grad_penalty.item()
                         }, step)
             x_tp2 = x_pos_sample.detach() # type: ignore
             step += 1
