@@ -424,7 +424,7 @@ def train(rank, gpu, args):
                 optimizerD.step()
                 
                 #update G
-                if iteration % args.discriminator_update_frequency == 0:
+                if args.discriminator_update_frequency > 0 and iteration % args.discriminator_update_frequency == 0:
                     continue
                 for p in netD.parameters():
                     p.requires_grad = False
