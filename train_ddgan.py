@@ -40,7 +40,7 @@ import numpy as np
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-import torchvision
+import torchvision 
 
 from datasets_prep.ms_dataset import MSSliceDataset
 
@@ -112,8 +112,8 @@ class Diffusion_Coefficients():
         self.a_s_prev = self.a_s.clone()
         self.a_s_prev[-1] = 1
         
-        self.a_s_cum = self.a_s_cum.to(device)
-        self.sigmas_cum = self.sigmas_cum.to(device)
+        self.a_s_cum = self.a_s_cum.to(device) # type: ignore
+        self.sigmas_cum = self.sigmas_cum.to(device)# type: ignore
         self.a_s_prev = self.a_s_prev.to(device)
     
 def q_sample(coeff, x_start, t, *, noise=None):
@@ -304,6 +304,70 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_co
     experiment.log_image(grid_numpy, name=f"real_images_step_{step}")
 
 #%%
+def compute_discriminator_loss(netD, netG, coeff, pos_coeff, x, y, t_batch, t_slice, x_tp2, batch_size, nz, device, args, global_step):
+    """Compute discriminator loss (extracted for cleaner mixed precision)"""
+    from score_sde.models.utils import extract_slices_from_3d
+    real_data = x.to(device, non_blocking=True)
+    real_labels = y.to(device, non_blocking=True)
+    
+    # Train with real
+    x_t, x_tp1 = q_sample_pairs(coeff, real_data, t_batch)
+    x_t.requires_grad = True
+    D_real = netD(x_t, t_batch, real_labels, x_tp1.detach()).view(-1)
+    errD_real = F.softplus(-D_real)
+    disc_error = errD_real.mean()
+    
+    # Gradient penalty
+    grad_penalty = 0
+    if args.lazy_reg is None or global_step % args.lazy_reg == 0:
+        grad_real = torch.autograd.grad(outputs=D_real.sum(), inputs=x_t, create_graph=True)[0]
+        grad_penalty = (grad_real.view(grad_real.size(0), -1).norm(2, dim=1) ** 2).mean()
+        grad_penalty = args.r1_gamma / 2 * grad_penalty
+        disc_error = disc_error + grad_penalty
+    
+    # Train with fake
+    latent_z = torch.randn(batch_size, nz, device=device)
+    x_0_predict = netG(x_tp2.detach(), t_batch, latent_z)
+    x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t_batch)
+    x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(
+        x_tp2, x_pos_sample, num_slices_per_direction=5, shuffle=True
+    )
+    output = netD(x_pos_sample_slices, t_slice, slice_directions, x_0_tp2_slices.detach()).view(-1)
+    errD_fake = F.softplus(output)
+    disc_error = disc_error + errD_fake.mean()
+    
+    return disc_error, errD_real.mean(), errD_fake.mean(), grad_penalty
+
+def compute_generator_loss(netG, netD, pos_coeff, x_tp2, t_batch, t_slice, batch_size, nz, device):
+    """Compute generator loss (extracted for cleaner mixed precision)"""
+    from score_sde.models.utils import extract_slices_from_3d
+    latent_z = torch.randn(batch_size, nz, device=device)
+    x_0_predict = netG(x_tp2.detach(), t_batch, latent_z)
+    x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t_batch)
+    x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(
+        x_tp2, x_pos_sample, num_slices_per_direction=5, shuffle=True
+    )
+    output = netD(x_pos_sample_slices, t_slice, slice_directions, x_0_tp2_slices.detach()).view(-1)
+    errG = F.softplus(-output)
+    return errG.mean()
+
+
+class OptionalAutocast:
+    """Context manager that conditionally applies autocast"""
+    def __init__(self, enabled=True):
+        self.enabled = enabled
+        self.autocast = torch.cuda.amp.autocast() if enabled else None
+    
+    def __enter__(self):
+        if self.enabled:
+            return self.autocast.__enter__()  # type: ignore
+        return self
+    
+    def __exit__(self, *args):
+        if self.enabled:
+            return self.autocast.__exit__(*args)  # type: ignore
+        return None
+
 def train(rank, gpu, args):
     from score_sde.models.discriminator import Discriminator_small, Discriminator_large
     from score_sde.models.ncsnpp_generator_adagn import NCSNpp
@@ -324,8 +388,8 @@ def train(rank, gpu, args):
     nz = args.nz #latent dimension
     dataset = MSSliceDataset(args.data_paths, crop_size=args.image_size, crops_per_image=args.crops_per_image, scale_factor=args.scale_factor, return_range='-11', deterministic=True, seed=args.seed)
     
-    train_sampler = torch.utils.data.distributed.DistributedSampler(dataset, num_replicas=args.world_size, rank=rank)
-    data_loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=4, pin_memory=True, sampler=train_sampler, drop_last=True)
+    train_sampler = torch.utils.data.distributed.DistributedSampler(dataset, num_replicas=args.world_size, rank=rank) # type: ignore
+    data_loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=4, pin_memory=True, sampler=train_sampler, drop_last=True) # type: ignore
 
     netG = NCSNpp(args).to(device)
 
@@ -381,6 +445,15 @@ def train(rank, gpu, args):
         print("=> loaded checkpoint (epoch {})".format(checkpoint['epoch']))
     else:
         global_step, epoch, init_epoch = 0, 0, 0
+
+    # autocast system
+    if args.use_mixed_precision:
+        scalerD = torch.cuda.amp.GradScaler()
+        scalerG = torch.cuda.amp.GradScaler()
+        print(f"Rank {rank}: Using mixed precision training")
+    else:
+        print(f"Rank {rank}: Using full precision training")
+    autocast_context = OptionalAutocast(enabled=args.use_mixed_precision)
     
     step = 0
     for epoch in range(init_epoch, args.num_epoch+1):
@@ -396,57 +469,46 @@ def train(rank, gpu, args):
                 for p in netD.parameters():  
                     p.requires_grad = True  
                 netD.zero_grad()
-                # train with real
                 real_data = x.to(device, non_blocking=True)
                 real_labels = y.to(device, non_blocking=True)
-                x_t, x_tp1 = q_sample_pairs(coeff, real_data, t_batch)
-                x_t.requires_grad = True
-                D_real = netD(x_t, t_batch, real_labels, x_tp1.detach()).view(-1)
-                errD_real = F.softplus(-D_real)
-                errD_real = errD_real.mean()
-                errD_real.backward(retain_graph=True)
-                if args.lazy_reg is None or global_step % args.lazy_reg == 0:
-                    grad_real = torch.autograd.grad(outputs=D_real.sum(), inputs=x_t, create_graph=True)[0]
-                    grad_penalty = (grad_real.view(grad_real.size(0), -1).norm(2, dim=1) ** 2).mean()
-                    grad_penalty = args.r1_gamma / 2 * grad_penalty
-                    grad_penalty.backward()
-                
-                # train with fake
-                latent_z = torch.randn(batch_size, nz, device=device)
-                x_0_predict = netG(x_tp2.detach(), t_batch, latent_z)
-                x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t_batch)
-                x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(x_tp2, x_pos_sample, num_slices_per_direction=5, shuffle=True)
-                output = netD(x_pos_sample_slices, t_slice, slice_directions, x_0_tp2_slices.detach()).view(-1)
-                errD_fake = F.softplus(output)
-                errD_fake = errD_fake.mean()
-                errD_fake.backward()
-                # errD = errD_real + errD_fake
-                optimizerD.step()
-                
+                with autocast_context:
+                    disc_error, errD_real, errD_fake, grad_penalty = compute_discriminator_loss(
+                        netD, netG, coeff, pos_coeff, real_data, real_labels, t_batch, t_slice, x_tp2, batch_size, nz, device, args, step
+                    )
+                if args.use_mixed_precision:
+                    scalerD.scale(disc_error).backward() # type: ignore
+                    # scalerD.unscale_(optimizerD)  # Unscale before clipping
+                    # torch.nn.utils.clip_grad_norm_(netD.parameters(), max_norm=1.0)
+                    scalerD.step(optimizerD) # type: ignore
+                    scalerD.update() # type: ignore
+                else:
+                    disc_error.backward()
+                    optimizerD.step()
                 #update G
+                errG = torch.tensor(0.0, device=device)
                 if args.discriminator_update_frequency > 0 and iteration % args.discriminator_update_frequency == 0:
-                    continue
-                for p in netD.parameters():
-                    p.requires_grad = False
-                netG.zero_grad()
-                latent_z = torch.randn(batch_size, nz, device=device)
-                x_0_predict = netG(x_tp2.detach(), t_batch, latent_z)
-                x_pos_sample = sample_posterior(pos_coeff, x_0_predict, x_tp2, t_batch)
-                x_0_tp2_slices, x_pos_sample_slices, slice_directions = extract_slices_from_3d(x_tp2, x_pos_sample, num_slices_per_direction=5, shuffle=True)
-                output = netD(x_pos_sample_slices, t_slice, slice_directions, x_0_tp2_slices.detach()).view(-1)
-                errG = F.softplus(-output)
-                errG = errG.mean()
-                errG.backward()
-                optimizerG.step()
+                    for p in netD.parameters():
+                        p.requires_grad = False
+                    netG.zero_grad()
+                    with autocast_context:
+                        errG = compute_generator_loss(netG, netD, pos_coeff, x_tp2, t_batch, t_slice, batch_size, nz, device)
+                    if args.use_mixed_precision:
+                        scalerG.scale(errG).backward() # type: ignore
+                        scalerG.step(optimizerG) # type: ignore
+                        scalerG.update() # type: ignore
+                    else:
+                        errG.backward()
+                        optimizerG.step()
                 global_step += 1
                 if iteration % 5 == 0:
                     if rank == 0:
                         # print('epoch {} iteration{}, G Loss: {}, D Loss: {}'.format(epoch,iteration, errG.item(), errD.item()))
                         log_comet_metrics(experiment, {
                             "G Loss": errG.item(),
+                            "D Loss": disc_error.item(),
                             "D-real Loss": errD_real.item(),
                             "D-fake Loss": errD_fake.item(),
-                            "Gradient Penalty": grad_penalty.item()
+                            "Gradient Penalty": grad_penalty if isinstance(grad_penalty, torch.Tensor) else grad_penalty,
                         }, step)
             x_tp2 = x_pos_sample.detach() # type: ignore
             step += 1
@@ -487,16 +549,19 @@ if __name__ == '__main__':
     parser.add_argument('--resume', action='store_true',default=False)
     
     parser.add_argument('--image_size', type=int, default=64, help='size of image')
+    parser.add_argument('--batch_size', type=int, default=2, help='input batch size')
+    parser.add_argument('--num_slices_per_direction', type=int, default=32, help='number of slices per direction')
     parser.add_argument('--num_channels', type=int, default=1, help='channel of image')
     parser.add_argument('--centered', action='store_false', default=True, help='-1,1 scale')
     parser.add_argument('--use_geometric', action='store_true',default=False)
     parser.add_argument('--beta_min', type=float, default= 0.1, help='beta_min for diffusion')
     parser.add_argument('--beta_max', type=float, default=20., help='beta_max for diffusion')
     
+    parser.add_argument('--use_mixed_precision', action='store_true', default=False, help='use mixed precision training')
     
     parser.add_argument('--num_channels_dae', type=int, default=32, help='number of initial channels in denosing model')
     parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
-    parser.add_argument('--ch_mult', nargs='+', type=int, help='channel multiplier', default=[1, 1, 2, 2, 4, 4]) # try 1 2 4 8
+    parser.add_argument('--ch_mult', nargs='+', type=int, help='channel multiplier', default=[1, 1, 2, 4]) # try 1 2 4 8
     parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
     parser.add_argument('--attn_resolutions', default=(16,), help='resolution of applying attention')
     parser.add_argument('--dropout', type=float, default=0., help='drop-out rate')
@@ -515,8 +580,8 @@ if __name__ == '__main__':
     parser.add_argument('--not_use_tanh', action='store_true', default=False)
 
     #generator and training
-    parser.add_argument('--exp', default='experiment_illite_128', help='name of experiment')
-    parser.add_argument('--crops_per_image', type=int, default=10, help='number of crops per image')
+    parser.add_argument('--exp', default='experiment_illite_64', help='name of experiment')
+    parser.add_argument('--crops_per_image', type=int, default=100, help='number of crops per image')
     parser.add_argument('--scale_factor', type=float, default=1.0, help='scale factor for image resizing')
     parser.add_argument('--dataset', type=str, default='2d3d_illite', help='name of the dataset')
     parser.add_argument('--data_paths', help='paths to the images of dataset', default={
@@ -530,7 +595,6 @@ if __name__ == '__main__':
 
     parser.add_argument('--z_emb_dim', type=int, default=256) # try 128
     parser.add_argument('--t_emb_dim', type=int, default=256)
-    parser.add_argument('--batch_size', type=int, default=4, help='input batch size')
     parser.add_argument('--num_epoch', type=int, default=500)
     parser.add_argument('--ngf', type=int, default=64)
 
@@ -544,7 +608,7 @@ if __name__ == '__main__':
     parser.add_argument('--use_ema', action='store_true', default=True, help='use EMA or not')
     parser.add_argument('--ema_decay', type=float, default=0.999, help='decay rate for EMA')
     
-    parser.add_argument('--r1_gamma', type=float, default=2.0, help='coef for r1 reg') # try 10
+    parser.add_argument('--r1_gamma', type=float, default=10.0, help='coef for r1 reg') # try 10
     parser.add_argument('--lazy_reg', type=int, default=10, help='lazy regulariation.')
 
     parser.add_argument('--save_content', action='store_true',default=True)
