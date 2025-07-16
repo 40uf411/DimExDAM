@@ -512,7 +512,7 @@ def train(rank, gpu, args):
                         }, step)
             x_tp2 = x_pos_sample.detach() # type: ignore
             step += 1
-        if not args.no_lr_decay:
+        if not args.no_lr_decay and step > 1:
             schedulerG.step()
             schedulerD.step()
         # end of epoch
