@@ -505,6 +505,7 @@ if __name__ == '__main__':
     parser.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='type of time embedding')
     parser.add_argument('--fourier_scale', type=float, default=16., help='scale of fourier transform')
     parser.add_argument('--not_use_tanh', action='store_true', default=False)
+    parser.add_argument('--use_checkpoint', action='store_true', default=False, help='use checkpointing to save memory')
 
     #generator and training
     parser.add_argument('--exp', default='experiment_illite_128', help='name of experiment')

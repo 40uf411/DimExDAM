@@ -488,7 +488,6 @@ if __name__ == '__main__':
     parser.add_argument('--beta_min', type=float, default= 0.1, help='beta_min for diffusion')
     parser.add_argument('--beta_max', type=float, default=20., help='beta_max for diffusion')
     
-    
     parser.add_argument('--num_channels_dae', type=int, default=32, help='number of initial channels in denosing model')
     parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
     parser.add_argument('--ch_mult', nargs='+', type=int, help='channel multiplier', default=[1, 1, 2, 2, 4, 4]) # try 1 2 4 8
@@ -509,6 +508,7 @@ if __name__ == '__main__':
     parser.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='type of time embedding')
     parser.add_argument('--fourier_scale', type=float, default=16., help='scale of fourier transform')
     parser.add_argument('--not_use_tanh', action='store_true', default=False)
+    parser.add_argument('--use_checkpoint', action='store_true', default=False, help='use checkpointing to save memory')
 
     #generator and training
     parser.add_argument('--exp', default='experiment_illite_128', help='name of experiment')
