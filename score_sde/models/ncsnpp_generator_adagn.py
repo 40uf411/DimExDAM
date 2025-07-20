@@ -95,7 +95,7 @@ class NCSNpp(nn.Module):
     assert progressive in ['none', 'output_skip', 'residual']
     assert progressive_input in ['none', 'input_skip', 'residual']
     assert embedding_type in ['fourier', 'positional']
-    Combine3D_method = config.progressive_Combine3D.lower()
+    Combine3D_method = config.progressive_Combine.lower()
     Combine3Dr = functools.partial(Combine3D, method=Combine3D_method)
 
     modules = []
