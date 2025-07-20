@@ -41,7 +41,6 @@ import numpy as np
 ResnetBlockDDPM = layerspp.ResnetBlockDDPMpp_Adagn3D
 ResnetBlockBigGAN = layerspp.ResnetBlockBigGANpp_Adagn3D
 ResnetBlockBigGAN_one = layerspp.ResnetBlockBigGANpp_Adagn_one3D
-
 Combine3D = layerspp.Combine3D
 conv3x3x3 = layerspp.conv3x3x3
 conv1x1x1 = layerspp.conv1x1x1
@@ -68,13 +67,12 @@ class NCSNpp(nn.Module):
       else:
           return fn(*args)
 
-  def __init__(self, config, use_checkpoint=True):
+  def __init__(self, config):
     super().__init__()
     self.config = config
     self.not_use_tanh = config.not_use_tanh
     self.act = act = nn.SiLU()
     self.z_emb_dim = z_emb_dim = config.z_emb_dim
-    self.use_checkpoint = use_checkpoint
     
     self.nf = nf = config.num_channels_dae
     ch_mult = config.ch_mult
@@ -97,8 +95,8 @@ class NCSNpp(nn.Module):
     assert progressive in ['none', 'output_skip', 'residual']
     assert progressive_input in ['none', 'input_skip', 'residual']
     assert embedding_type in ['fourier', 'positional']
-    combine_method = config.progressive_combine.lower()
-    combiner = functools.partial(Combine3D, method=combine_method)
+    Combine3D_method = config.progressive_Combine3D.lower()
+    Combine3Dr = functools.partial(Combine3D, method=Combine3D_method)
 
     modules = []
     # timestep/noise_level embedding; only for continuous training
@@ -208,8 +206,8 @@ class NCSNpp(nn.Module):
           modules.append(ResnetBlock(down=True, in_ch=in_ch))
 
         if progressive_input == 'input_skip':
-          modules.append(combiner(dim1=input_pyramid_ch, dim2=in_ch))
-          if combine_method == 'cat':
+          modules.append(Combine3Dr(dim1=input_pyramid_ch, dim2=in_ch))
+          if Combine3D_method == 'cat':
             in_ch *= 2
 
         elif progressive_input == 'residual':
@@ -285,6 +283,7 @@ class NCSNpp(nn.Module):
         mapping_layers.append(self.act)
     self.z_transform = nn.Sequential(*mapping_layers)
     
+
   def forward(self, x, time_cond, z):
     # timestep/noise_level embedding; only for continuous training
     zemb = self.z_transform(z)
@@ -331,7 +330,7 @@ class NCSNpp(nn.Module):
         h = self._maybe_checkpoint(modules[m_idx], hs[-1], temb, zemb)
         m_idx += 1
         if h.shape[-1] in self.attn_resolutions:
-          #h = modules[m_idx](h)
+          # h = modules[m_idx](h)
           h = self._maybe_checkpoint(modules[m_idx], h)
           m_idx += 1
 
@@ -348,32 +347,30 @@ class NCSNpp(nn.Module):
           m_idx += 1
 
         if self.progressive_input == 'input_skip':
-          # input_pyramid = self.pyramid_downsample(input_pyramid)
-          input_pyramid = self._maybe_checkpoint(self.pyramid_downsample, input_pyramid)
-          # h = modules[m_idx](input_pyramid, h)
-          h = self._maybe_checkpoint(modules[m_idx], input_pyramid, h)
+          input_pyramid = self.pyramid_downsample(input_pyramid)
+          h = modules[m_idx](input_pyramid, h)
           m_idx += 1
 
         elif self.progressive_input == 'residual':
-          # input_pyramid = modules[m_idx](input_pyramid)
-          input_pyramid = self._maybe_checkpoint(modules[m_idx], input_pyramid)
+          input_pyramid = modules[m_idx](input_pyramid)
           m_idx += 1
           if self.skip_rescale:
             input_pyramid = (input_pyramid + h) / np.sqrt(2.)
           else:
             input_pyramid = input_pyramid + h
           h = input_pyramid
+
         hs.append(h)
 
     h = hs[-1]
     # h = modules[m_idx](h, temb, zemb)
-    h = self._maybe_checkpoint(modules[m_idx], h, temb, zemb)
+    h = self._maybe_checkpoint(self.all_modules[m_idx], h, temb, zemb)
     m_idx += 1
     # h = modules[m_idx](h)
-    h = self._maybe_checkpoint(modules[m_idx], h)
+    h = self._maybe_checkpoint(self.all_modules[m_idx], h)
     m_idx += 1
     # h = modules[m_idx](h, temb, zemb)
-    h = self._maybe_checkpoint(modules[m_idx], h, temb, zemb)
+    h = self._maybe_checkpoint(self.all_modules[m_idx], h, temb, zemb)
     m_idx += 1
 
     pyramid = None
@@ -393,34 +390,27 @@ class NCSNpp(nn.Module):
       if self.progressive != 'none':
         if i_level == self.num_resolutions - 1:
           if self.progressive == 'output_skip':
-            # pyramid = self.act(modules[m_idx](h))
-            pyramid = self._maybe_checkpoint(self.act, modules[m_idx](h))
+            pyramid = self.act(modules[m_idx](h))
             m_idx += 1
             pyramid = modules[m_idx](pyramid)
             m_idx += 1
           elif self.progressive == 'residual':
-            # pyramid = self.act(modules[m_idx](h))
-            pyramid = self._maybe_checkpoint(self.act, modules[m_idx](h))
+            pyramid = self.act(modules[m_idx](h))
             m_idx += 1
-            # pyramid = modules[m_idx](pyramid)
-            pyramid = self._maybe_checkpoint(modules[m_idx], pyramid)
+            pyramid = modules[m_idx](pyramid)
             m_idx += 1
           else:
             raise ValueError(f'{self.progressive} is not a valid name.')
         else:
           if self.progressive == 'output_skip':
-            # pyramid = self.pyramid_upsample(pyramid)
-            pyramid = self._maybe_checkpoint(self.pyramid_upsample, pyramid)
-            # pyramid_h = self.act(modules[m_idx](h))
-            pyramid_h = self._maybe_checkpoint(self.act, modules[m_idx](h))
+            pyramid = self.pyramid_upsample(pyramid)
+            pyramid_h = self.act(modules[m_idx](h))
             m_idx += 1
-            # pyramid_h = modules[m_idx](pyramid_h)
-            pyramid_h = self._maybe_checkpoint(modules[m_idx], pyramid_h)
+            pyramid_h = modules[m_idx](pyramid_h)
             m_idx += 1
             pyramid = pyramid + pyramid_h
           elif self.progressive == 'residual':
-            # pyramid = modules[m_idx](pyramid)
-            pyramid = self._maybe_checkpoint(modules[m_idx], pyramid)
+            pyramid = modules[m_idx](pyramid)
             m_idx += 1
             if self.skip_rescale:
               pyramid = (pyramid + h) / np.sqrt(2.)
@@ -439,22 +429,16 @@ class NCSNpp(nn.Module):
           # h = modules[m_idx](h, temb, zemb)
           h = self._maybe_checkpoint(modules[m_idx], h, temb, zemb)
           m_idx += 1
-
     assert not hs
-
     if self.progressive == 'output_skip':
       h = pyramid
     else:
       h = self.act(modules[m_idx](h))
       m_idx += 1
-      # h = modules[m_idx](h)
-      h = self._maybe_checkpoint(modules[m_idx], h)
+      h = modules[m_idx](h)
       m_idx += 1
-
     assert m_idx == len(modules)
-    
     if not self.not_use_tanh:
-
         return torch.tanh(h)
     else:
         return h
@@ -570,3 +554,5 @@ if __name__ == "__main__":
     print(f" Forward pass time:  {timings['forward_s']*1000:.1f} ms")
     print(f" Backward pass time: {timings['backward_s']*1000:.1f} ms")
     print("=========================\n")
+
+
