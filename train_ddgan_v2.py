@@ -82,18 +82,15 @@ def get_sigma_schedule(args, device):
     beta_min = args.beta_min
     beta_max = args.beta_max
     eps_small = 1e-3
-   
     t = np.arange(0, n_timestep + 1, dtype=np.float64)
     t = t / n_timestep
     t = torch.from_numpy(t) * (1. - eps_small) + eps_small
-    
     if args.use_geometric:
         var = var_func_geometric(t, beta_min, beta_max)
     else:
         var = var_func_vp(t, beta_min, beta_max)
     alpha_bars = 1.0 - var
     betas = 1 - alpha_bars[1:] / alpha_bars[:-1]
-    
     first = torch.tensor(1e-8)
     betas = torch.cat((first[None], betas)).to(device)
     betas = betas.type(torch.float32)
@@ -103,13 +100,11 @@ def get_sigma_schedule(args, device):
 
 class Diffusion_Coefficients():
     def __init__(self, args, device):
-                
         self.sigmas, self.a_s, _ = get_sigma_schedule(args, device=device)
         self.a_s_cum = np.cumprod(self.a_s.cpu())
         self.sigmas_cum = np.sqrt(1 - self.a_s_cum ** 2)
         self.a_s_prev = self.a_s.clone()
         self.a_s_prev[-1] = 1
-        
         self.a_s_cum = self.a_s_cum.to(device)
         self.sigmas_cum = self.sigmas_cum.to(device)
         self.a_s_prev = self.a_s_prev.to(device)
@@ -166,7 +161,6 @@ class Posterior_Coefficients():
         self.posterior_log_variance_clipped = torch.log(self.posterior_variance.clamp(min=1e-20))
 
 def sample_posterior(coefficients, x_0,x_t, t):
-    
     def q_posterior(x_0, x_t, t):
         mean = (
             extract(coefficients.posterior_mean_coef1, t, x_t.shape) * x_0
@@ -176,18 +170,12 @@ def sample_posterior(coefficients, x_0,x_t, t):
         log_var_clipped = extract(coefficients.posterior_log_variance_clipped, t, x_t.shape)
         return mean, var, log_var_clipped
     
-  
     def p_sample(x_0, x_t, t):
         mean, _, log_var = q_posterior(x_0, x_t, t)
-        
         noise = torch.randn_like(x_t)
-        
         nonzero_mask = (1 - (t == 0).type(torch.float32))
-
         return mean + nonzero_mask[:,None,None,None,None] * torch.exp(0.5 * log_var) * noise
-            
     sample_x_pos = p_sample(x_0, x_t, t)
-    
     return sample_x_pos
 
 def sample_from_model(coefficients, generator, n_time, x_init, T, opt):
