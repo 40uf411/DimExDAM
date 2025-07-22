@@ -477,5 +477,5 @@ def downsample_3d(x, k=None, factor=2, gain=1):
     k = [1] * factor
   k = _setup_kernel_3d(k) * gain
   p = k.shape[0] - factor
-  return upfirdn3d(x, torch.tensor(k, device=x.device),
+  return upfirdn3d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
                    down=factor, pad=((p + 1) // 2, p // 2))
