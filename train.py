@@ -333,6 +333,7 @@ def discriminator_fake_step(args, netD, optD, scalerD, x_3d, x_3d_prev, t_batch,
         raise ValueError(f"Unknown loss type: {args.loss_type}")
     loss_fake = loss_fake / 3  # Average loss across three planes
     scalerD.scale(loss_fake).backward()
+    print("Discriminator fake loss: ", loss_fake.grad_fn, loss_fake.grad)
     scalerD.step(optD)
     scalerD.update()
     return loss_fake.item()
@@ -372,6 +373,7 @@ def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t
         else:
             raise ValueError(f"Unknown regularization type: {args.regularization_type}")
     scalerD.scale(loss_real).backward()
+    print("Discriminator real loss: ", loss_real.grad_fn, loss_real.grad)
     scalerD.step(optD)
     scalerD.update()
     return loss_real.item(), grad_penalty.item() if isinstance(grad_penalty, torch.Tensor) else grad_penalty
@@ -381,29 +383,22 @@ def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coef
     optG.zero_grad()
     # for p in netD.parameters(): p.requires_grad = False
     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
-    print("x_3d grad: ", x_3d.grad)
-    print("x_3d_prev grad: ", x_3d_prev.grad)
     # x
     indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
     slices, labels = extract_plane_slices(x_3d, 'x', num_slices=args.batch_size, indices=indices)
     perv_slices, _ = extract_plane_slices(x_3d_prev, 'x', num_slices=args.batch_size, indices=indices)
-    print("slices grad: ", slices.grad)
-    print("prev slices grad: ", perv_slices.grad)
     out_fake_x = netD(slices, t_batch, labels, perv_slices).view(-1)
     # plot the gradient function
-    print("Grad func x: ", out_fake_x.grad)
     # y
     indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
     slices, labels = extract_plane_slices(x_3d, 'y', num_slices=args.batch_size, indices=indices)
     perv_slices, _ = extract_plane_slices(x_3d_prev, 'y', num_slices=args.batch_size, indices=indices)
     out_fake_y = netD(slices, t_batch, labels, perv_slices).view(-1)
-    print("Grad func y: ", out_fake_y.grad)
     # z
     indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
     slices, labels = extract_plane_slices(x_3d, 'z', num_slices=args.batch_size, indices=indices)
     perv_slices, _ = extract_plane_slices(x_3d_prev, 'z', num_slices=args.batch_size, indices=indices)
     out_fake_z = netD(slices, t_batch, labels, perv_slices).view(-1)
-    print("Grad func z: ", out_fake_z.grad)
     out_fake_G = torch.cat([out_fake_x, out_fake_y, out_fake_z], dim=0)
     if args.loss_type == 'non-saturating':
         out_fake_G = F.softplus(-out_fake_G).mean()
@@ -415,11 +410,12 @@ def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coef
     else:
         raise ValueError(f"Unknown loss type: {args.loss_type}")
     scalerG.scale(out_fake_G).backward()
+    print("Generator loss: ", out_fake_G.grad_fn, out_fake_G.grad)
     scalerG.step(optG)
     scalerG.update()
     if args.use_ema:
         optG.swap_parameters_with_ema(store_params_in_ema=True)
-    return x_3d, out_fake_G
+    return x_3d, out_fake_G.item()
 
 def train(args):
     parent_dir = "./saved_info/dd_gan/{}".format(args.dataset)
