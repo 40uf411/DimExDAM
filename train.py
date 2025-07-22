@@ -178,6 +178,16 @@ def sample_posterior(coefficients, x_0,x_t, t):
     return sample_x_pos
 
 def extract(input, t, shape):
+    # Ensure t is a tensor with proper device and dtype
+    if not isinstance(t, torch.Tensor):
+        t = torch.tensor(t, device=input.device, dtype=torch.long)
+    elif t.device != input.device:
+        t = t.to(input.device)
+    
+    # Ensure t is long type for indexing
+    if t.dtype != torch.long:
+        t = t.long()
+    
     out = torch.gather(input, 0, t)
     reshape = [shape[0]] + [1] * (len(shape) - 1)
     out = out.reshape(*reshape)
