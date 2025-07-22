@@ -334,8 +334,8 @@ def discriminator_fake_step(args, netD, optD, scalerD, x_3d, x_3d_prev, t_batch,
     scalerD.update()
     return loss_fake.item()
 
-def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t, t_batch, coeff, device, iteration, epoch):
-    x_t, x_tp1 = q_sample_pairs(coeff, real_data, t)
+def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t_batch, coeff, device, iteration, epoch):
+    x_t, x_tp1 = q_sample_pairs(coeff, real_data, t_batch)
     if args.lazy_reg is not None and iteration % args.lazy_reg == 0:
         x_t.requires_grad_()
     out_real = netD(x_t, t_batch, real_labels, x_tp1.detach()).view(-1)
@@ -354,12 +354,12 @@ def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t
             grad_penalty = (grad_real.square().sum([1,2,3])).mean()
             loss_real = loss_real + args.r1_gamma / 2 * grad_penalty
         elif args.regularization_type == 'gp':
-            x_real, _ = q_sample_pairs(coeff, real_data, t)
+            x_real, _ = q_sample_pairs(coeff, real_data, t_batch)
             with torch.no_grad():
-                x_fake = netD(x_t, t, x_tp1.detach())
+                x_fake = netD(x_t, t_batch, real_labels, x_tp1.detach())
             alpha = torch.rand(x_real.size(0), 1, 1, 1, device=device)
             x_hat = (alpha * x_real + (1 - alpha) * x_fake).requires_grad_(True)
-            d_hat = netD(x_hat, t, x_tp1.detach()).view(-1)
+            d_hat = netD(x_hat, t_batch, real_labels, x_tp1.detach()).view(-1)
             grad = torch.autograd.grad(outputs=d_hat.sum(), inputs=x_hat, create_graph=True)[0]
             grad_norm = grad.view(x_hat.size(0), -1).norm(2, dim=1)
             grad_penalty = args.gp_lambda * ((grad_norm - 1) ** 2).mean()
@@ -466,7 +466,7 @@ def train(args):
                     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
                 optimizerD.zero_grad()
                 for p in netG.parameters(): p.requires_grad = False
-                errD_real, grad_penalty = discriminator_real_step(args, real_data, real_labels, netD, optimizerD, scalerD, t_idx, t_batch, coeff, device, iteration, epoch)
+                errD_real, grad_penalty = discriminator_real_step(args, real_data, real_labels, netD, optimizerD, scalerD, t_batch, coeff, device, iteration, epoch)
                 errD_real_total += errD_real; grad_penalty_total += grad_penalty
                 optimizerD.zero_grad()
                 errD_fake_total += discriminator_fake_step(args, netD, optimizerD, scalerD, x_3d, x_3d_prev, t_batch, device)
