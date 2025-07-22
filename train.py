@@ -562,7 +562,7 @@ if __name__ == '__main__':
     parser.add_argument('--beta2', type=float, default=0.9, help='beta2 for adam')
     parser.add_argument('--no_lr_decay', action='store_true', default=False)
 
-    parser.add_argument('--use_ema', action='store_true', default=True, help='use EMA or not')
+    parser.add_argument('--use_ema', action='store_true', default=False, help='use EMA or not')
     parser.add_argument('--ema_decay', type=float, default=0.999, help='decay rate for EMA')
     
     parser.add_argument('--loss_type', type=str, default='non-saturating', choices=['non-saturating', 'wgan', 'hinge'], help='Type of GAN loss to use for D and G.')
