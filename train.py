@@ -155,12 +155,9 @@ def get_time_schedule(args, device):
 def denoising_step(args, device, netG, pos_coeff, x_3d_prev, t):
     z = torch.randn(args.batch_size, args.nz, device=device)
     device_type = device.type if hasattr(device, 'type') else str(device).split(':')[0]
-    print("denoising_step x_3d_prev grad: ", x_3d_prev.grad)
     with autocast(device_type, dtype=torch.float16):
         x0 = netG(x_3d_prev, t, z)
-    print("denoising_step x0 grad: ", x0.grad)
     tmp =  sample_posterior(pos_coeff, x0, x_3d_prev, t)#.detach()
-    print("denoising_step x_3d grad: ", tmp.grad)
     return tmp
 
 
@@ -479,7 +476,7 @@ def train(args):
                 with torch.no_grad():
                     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
                 optimizerD.zero_grad()
-                for p in netG.parameters(): p.requires_grad = False
+                for p in netD.parameters(): p.requires_grad = True
                 errD_real, grad_penalty = discriminator_real_step(args, real_data, real_labels, netD, optimizerD, scalerD, t_batch, coeff, device, iteration, epoch)
                 errD_real_total += errD_real; grad_penalty_total += grad_penalty
                 optimizerD.zero_grad()
