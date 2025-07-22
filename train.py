@@ -333,7 +333,7 @@ def discriminator_fake_step(args, netD, optD, scalerD, x_3d, x_3d_prev, t_batch,
         raise ValueError(f"Unknown loss type: {args.loss_type}")
     loss_fake = loss_fake / 3  # Average loss across three planes
     scalerD.scale(loss_fake).backward()
-    print("Discriminator fake loss: ", loss_fake.grad_fn, loss_fake.grad)
+    print("Discriminator fake loss: ", loss_fake.grad_fn, loss_fake.grad, loss_fake.item())
     scalerD.step(optD)
     scalerD.update()
     return loss_fake.item()
@@ -373,7 +373,7 @@ def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t
         else:
             raise ValueError(f"Unknown regularization type: {args.regularization_type}")
     scalerD.scale(loss_real).backward()
-    print("Discriminator real loss: ", loss_real.grad_fn, loss_real.grad)
+    print("Discriminator real loss: ", loss_real.grad_fn, loss_real.grad, loss_real.item())
     scalerD.step(optD)
     scalerD.update()
     return loss_real.item(), grad_penalty.item() if isinstance(grad_penalty, torch.Tensor) else grad_penalty
@@ -410,7 +410,7 @@ def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coef
     else:
         raise ValueError(f"Unknown loss type: {args.loss_type}")
     scalerG.scale(out_fake_G).backward()
-    print("Generator loss: ", out_fake_G.grad_fn, out_fake_G.grad)
+    print("Generator loss: ", out_fake_G.grad_fn, out_fake_G.grad, out_fake_G.item())
     scalerG.step(optG)
     scalerG.update()
     if args.use_ema:
