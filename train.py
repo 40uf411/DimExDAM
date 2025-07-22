@@ -34,7 +34,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 import torch.distributed as dist
 from torch.multiprocessing import Process
-from torch.amp.autocast_mode import autocast
+from torch.amp import autocast # type: ignore
 from torch.amp.grad_scaler import GradScaler
 import torchvision
 
@@ -62,8 +62,9 @@ def get_models(args, device):
         optimizerG = EMA(optimizerG, ema_decay=args.ema_decay)
     schedulerG = torch.optim.lr_scheduler.CosineAnnealingLR(optimizerG, args.num_epoch, eta_min=1e-5)
     schedulerD = torch.optim.lr_scheduler.CosineAnnealingLR(optimizerD, args.num_epoch, eta_min=1e-5)
-    scalerG = GradScaler()
-    scalerD = GradScaler()
+    device_type = device.type if hasattr(device, 'type') else str(device).split(':')[0]
+    scalerG = GradScaler(device_type)
+    scalerD = GradScaler(device_type)
     return netG, netD, optimizerG, optimizerD, schedulerG, schedulerD, scalerG, scalerD
 
 class DiffusionCoefficients(nn.Module):
@@ -371,7 +372,7 @@ def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t
     scalerD.update()
     return loss_real.item(), grad_penalty.item() if isinstance(grad_penalty, torch.Tensor) else grad_penalty
 
-def generator_step(args, netD, netG, optG, scalerG, x_3d, x_3d_prev, t_batch, pos_coeff, device):
+def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coeff, device):
     from score_sde.models.utils import extract_plane_slices
     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
     # x
@@ -473,7 +474,7 @@ def train(args):
                 if iteration % args.discriminator_update_frequency == 0:
                     optimizerG.zero_grad()
                     for p in netD.parameters(): p.requires_grad = False
-                    x_3d, out_fake_G = generator_step(args, netD, netG, optimizerG, scalerG, x_3d, x_3d_prev, t_batch, pos_coeff, device)
+                    x_3d, out_fake_G = generator_step(args, netD, netG, optimizerG, scalerG, x_3d_prev, t_batch, pos_coeff, device)
                     errG_total += out_fake_G
             log_comet_metrics(experiment, {
                 'AVG G Loss': errG_total / args.num_timesteps,
