@@ -476,6 +476,7 @@ def train(args):
                     for p in netD.parameters(): p.requires_grad = False
                     x_3d, out_fake_G = generator_step(args, netD, netG, optimizerG, scalerG, x_3d_prev, t_batch, pos_coeff, device)
                     errG_total += out_fake_G
+                x_3d_prev = x_3d.detach()
             log_comet_metrics(experiment, {
                 'AVG G Loss': errG_total / args.num_timesteps,
                 'AVG D Real Loss': errD_real_total / args.num_timesteps,
