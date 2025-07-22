@@ -375,10 +375,14 @@ def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t
 def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coeff, device):
     from score_sde.models.utils import extract_plane_slices
     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
+    print("x_3d grad: ", x_3d.grad)
+    print("x_3d_prev grad: ", x_3d_prev.grad)
     # x
     indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
     slices, labels = extract_plane_slices(x_3d, 'x', num_slices=args.batch_size, indices=indices)
     perv_slices, _ = extract_plane_slices(x_3d_prev, 'x', num_slices=args.batch_size, indices=indices)
+    print("slices grad: ", slices.grad)
+    print("prev slices grad: ", perv_slices.grad)
     out_fake_x = netD(slices, t_batch, labels, perv_slices).view(-1)
     # plot the gradient function
     print("Grad func x: ", out_fake_x.grad)
