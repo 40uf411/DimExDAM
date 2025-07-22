@@ -306,6 +306,7 @@ def sample_from_model_3d(coefficients, generator, n_time, x_init, opt):
 #& Training functions
 def discriminator_fake_step(args, netD, optD, scalerD, x_3d, x_3d_prev, t_batch, device):
     from score_sde.models.utils import extract_plane_slices
+    optD.zero_grad()
     # x
     indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
     slices, labels = extract_plane_slices(x_3d, 'x', num_slices=args.batch_size, indices=indices)
@@ -337,6 +338,8 @@ def discriminator_fake_step(args, netD, optD, scalerD, x_3d, x_3d_prev, t_batch,
     return loss_fake.item()
 
 def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t_batch, coeff, device, iteration, epoch):
+    optD.zero_grad()
+    # for p in netD.parameters(): p.requires_grad = True
     x_t, x_tp1 = q_sample_pairs(coeff, real_data, t_batch)
     if args.lazy_reg is not None and iteration % args.lazy_reg == 0:
         x_t.requires_grad_()
@@ -375,6 +378,8 @@ def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t
 
 def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coeff, device):
     from score_sde.models.utils import extract_plane_slices
+    optG.zero_grad()
+    # for p in netD.parameters(): p.requires_grad = False
     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
     print("x_3d grad: ", x_3d.grad)
     print("x_3d_prev grad: ", x_3d_prev.grad)
@@ -475,15 +480,10 @@ def train(args):
                 t_batch = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
                 with torch.no_grad():
                     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
-                optimizerD.zero_grad()
-                for p in netD.parameters(): p.requires_grad = True
                 errD_real, grad_penalty = discriminator_real_step(args, real_data, real_labels, netD, optimizerD, scalerD, t_batch, coeff, device, iteration, epoch)
                 errD_real_total += errD_real; grad_penalty_total += grad_penalty
-                optimizerD.zero_grad()
                 errD_fake_total += discriminator_fake_step(args, netD, optimizerD, scalerD, x_3d, x_3d_prev, t_batch, device)
                 if iteration % args.discriminator_update_frequency == 0:
-                    optimizerG.zero_grad()
-                    for p in netD.parameters(): p.requires_grad = False
                     x_3d, out_fake_G = generator_step(args, netD, netG, optimizerG, scalerG, x_3d_prev, t_batch, pos_coeff, device)
                     errG_total += out_fake_G
                 x_3d_prev = x_3d.detach()
