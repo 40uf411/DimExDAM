@@ -153,7 +153,7 @@ def get_time_schedule(args, device):
 
 def denoising_step(args, device, netG, pos_coeff, x_3d_prev, t):
     z = torch.randn(args.batch_size, args.nz, device=device)
-    with autocast(dtype=torch.float16):
+    with autocast(device, dtype=torch.float16):
         x0 = netG(x_3d_prev, t, z)
     return sample_posterior(pos_coeff, x0, x_3d_prev, t)#.detach()
 
