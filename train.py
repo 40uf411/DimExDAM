@@ -380,19 +380,24 @@ def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coef
     slices, labels = extract_plane_slices(x_3d, 'x', num_slices=args.batch_size, indices=indices)
     perv_slices, _ = extract_plane_slices(x_3d_prev, 'x', num_slices=args.batch_size, indices=indices)
     out_fake_x = netD(slices, t_batch, labels, perv_slices).view(-1)
+    # plot the gradient function
+    print("Grad func x: ", out_fake_x.grad)
     # y
     indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
     slices, labels = extract_plane_slices(x_3d, 'y', num_slices=args.batch_size, indices=indices)
     perv_slices, _ = extract_plane_slices(x_3d_prev, 'y', num_slices=args.batch_size, indices=indices)
     out_fake_y = netD(slices, t_batch, labels, perv_slices).view(-1)
+    print("Grad func y: ", out_fake_y.grad)
     # z
     indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
     slices, labels = extract_plane_slices(x_3d, 'z', num_slices=args.batch_size, indices=indices)
     perv_slices, _ = extract_plane_slices(x_3d_prev, 'z', num_slices=args.batch_size, indices=indices)
     out_fake_z = netD(slices, t_batch, labels, perv_slices).view(-1)
+    print("Grad func z: ", out_fake_z.grad)
     out_fake_G = torch.cat([out_fake_x, out_fake_y, out_fake_z], dim=0)
     if args.loss_type == 'non-saturating':
         out_fake_G = F.softplus(-out_fake_G).mean()
+    
     elif args.loss_type == 'wgan':
         out_fake_G = -out_fake_G.mean()
     elif args.loss_type == 'hinge':
