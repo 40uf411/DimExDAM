@@ -333,7 +333,6 @@ def discriminator_fake_step(args, netD, optD, scalerD, x_3d, x_3d_prev, t_batch,
         raise ValueError(f"Unknown loss type: {args.loss_type}")
     loss_fake = loss_fake / 3  # Average loss across three planes
     scalerD.scale(loss_fake).backward()
-    print("Discriminator fake loss: ", loss_fake.grad_fn, loss_fake.grad, loss_fake.item())
     scalerD.step(optD)
     scalerD.update()
     return loss_fake.item()
@@ -373,16 +372,15 @@ def discriminator_real_step(args, real_data, real_labels, netD, optD, scalerD, t
         else:
             raise ValueError(f"Unknown regularization type: {args.regularization_type}")
     scalerD.scale(loss_real).backward()
-    print("Discriminator real loss: ", loss_real.grad_fn, loss_real.grad, loss_real.item())
     scalerD.step(optD)
     scalerD.update()
     return loss_real.item(), grad_penalty.item() if isinstance(grad_penalty, torch.Tensor) else grad_penalty
 
-def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coeff, device):
+def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, t_generator_batch, pos_coeff, device):
     from score_sde.models.utils import extract_plane_slices
     optG.zero_grad()
     # for p in netD.parameters(): p.requires_grad = False
-    x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
+    x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_generator_batch)
     # x
     indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
     slices, labels = extract_plane_slices(x_3d, 'x', num_slices=args.batch_size, indices=indices)
@@ -410,7 +408,6 @@ def generator_step(args, netD, netG, optG, scalerG, x_3d_prev, t_batch, pos_coef
     else:
         raise ValueError(f"Unknown loss type: {args.loss_type}")
     scalerG.scale(out_fake_G).backward()
-    print("Generator loss: ", out_fake_G.grad_fn, out_fake_G.grad, out_fake_G.item())
     scalerG.step(optG)
     scalerG.update()
     if args.use_ema:
@@ -470,17 +467,18 @@ def train(args):
             errD_real_total = 0
             errD_fake_total = 0
             grad_penalty_total = 0
-            x_3d = create_random_3d_noise(args.batch_size, args.num_channels, args.image_size, args.image_size, args.image_size, device)
+            x_3d = create_random_3d_noise(args.generator_batch_size, args.num_channels, args.image_size, args.image_size, args.image_size, device)
             x_3d_prev = x_3d
             for t_idx in reversed(range(0, args.num_timesteps)):
                 t_batch = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
+                t_generator_batch = torch.full((args.generator_batch_size,), t_idx, dtype=torch.int64, device=device)
                 with torch.no_grad():
-                    x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_batch)
+                    x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_generator_batch)
                 errD_real, grad_penalty = discriminator_real_step(args, real_data, real_labels, netD, optimizerD, scalerD, t_batch, coeff, device, iteration, epoch)
                 errD_real_total += errD_real; grad_penalty_total += grad_penalty
                 errD_fake_total += discriminator_fake_step(args, netD, optimizerD, scalerD, x_3d, x_3d_prev, t_batch, device)
                 if iteration % args.discriminator_update_frequency == 0:
-                    x_3d, out_fake_G = generator_step(args, netD, netG, optimizerG, scalerG, x_3d_prev, t_batch, pos_coeff, device)
+                    x_3d, out_fake_G = generator_step(args, netD, netG, optimizerG, scalerG, x_3d_prev, t_batch, t_generator_batch, pos_coeff, device)
                     errG_total += out_fake_G
                 x_3d_prev = x_3d.detach()
             log_comet_metrics(experiment, {
@@ -559,7 +557,8 @@ if __name__ == '__main__':
 
     parser.add_argument('--z_emb_dim', type=int, default=256) # try 128
     parser.add_argument('--t_emb_dim', type=int, default=256)
-    parser.add_argument('--batch_size', type=int, default=4, help='input batch size')
+    parser.add_argument('--generator_batch_size', type=int, default=2, help='input generated batch size')
+    parser.add_argument('--batch_size', type=int, default=16, help='input batch size')
     parser.add_argument('--num_epoch', type=int, default=500)
     parser.add_argument('--ngf', type=int, default=64)
 
