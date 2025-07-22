@@ -221,61 +221,74 @@ def extract_slices_from_3d(x_3d_1, x_3d_2, num_slices_per_direction=None, shuffl
     
     return slices_1, slices_2, labels
 
-
 def extract_plane_slices(volume_3d, plane, num_slices=None, indices=None):
-    """
-    Extract 2D slices from 3D volume for a specific plane
-    
-    Args:
-        volume_3d: Tensor of shape [batch, channels, depth, height, width]
-        plane: 'xy', 'xz', or 'yz'
-        num_slices: Number of slices to extract (if None, use all slices)
-        indices: Optional list of indices to extract slices from (if None, random indices will be used)
-    
-    Returns:
-        2D slices tensor of shape [batch * num_slices, channels, H, W]
-    """
-    depth = volume_3d.shape[2]  # Extract depth from volume_3d dimensions
-    if indices is None:
-        if num_slices is None:
-            raise ValueError("num_slices must be specified if indices is None")
-        indices = torch.randint(0, depth, (num_slices,), device=volume_3d.device)
-
-    if plane == 'x':
-        # Extract axial slices (along depth dimension)
-        if num_slices is None:
-            # Return all slices
-            slices = volume_3d.permute(0, 2, 1, 3, 4).contiguous()  # [B, D, C, H, W]
-            return slices.view(-1, *slices.shape[2:]), torch.zeros(slices.shape[0], dtype=torch.long, device=volume_3d.device)  # [B*D, C, H, W]
-        else:
-            slices = []
-            for idx in indices:
-                slices.append(volume_3d[:, :, idx, :, :])  # [B, C, H, W]
-            return torch.cat(slices, dim=0), torch.zeros(len(slices), dtype=torch.long, device=volume_3d.device)  # [B*num_slices, C, H, W]
-    
-    elif plane == 'y':
-        # Extract coronal slices (along height dimension)
-        if num_slices is None:
-            slices = volume_3d.permute(0, 3, 1, 2, 4).contiguous()  # [B, H, C, D, W]
-            return slices.view(-1, *slices.shape[2:]), torch.ones(slices.shape[0], dtype=torch.long, device=volume_3d.device)  # [B*H, C, D, W]
-        else:
-            slices = []
-            for idx in indices:
-                slices.append(volume_3d[:, :, :, idx, :])  # [B, C, D, W]
-            return torch.cat(slices, dim=0), torch.ones(len(slices), dtype=torch.long, device=volume_3d.device)  # [B*num_slices, C, D, W]
-
-    elif plane == 'z':
-        # Extract sagittal slices (along width dimension)
-        if num_slices is None:
-            slices = volume_3d.permute(0, 4, 1, 2, 3).contiguous()  # [B, W, C, D, H]
-            return slices.view(-1, *slices.shape[2:]), 2 * torch.ones(slices.shape[0], dtype=torch.long, device=volume_3d.device)  # [B*W, C, D, H]
-        else:
-            slices = []
-            for idx in indices:
-                slices.append(volume_3d[:, :, :, :, idx])  # [B, C, D, H]
-            return torch.cat(slices, dim=0), 2 * torch.ones(len(slices), dtype=torch.long, device=volume_3d.device)  # [B*num_slices, C, D, H]
-    else:
-        raise ValueError(f"Unknown plane: {plane}")
+   """
+   Extract 2D slices from 3D volume for a specific plane
+  
+   Args:
+       volume_3d: Tensor of shape [batch, channels, depth, height, width]
+       plane: 'xy', 'xz', or 'yz'
+       num_slices: Number of slices to extract (if None, use all slices)
+       indices: Optional list of indices to extract slices from (if None, random indices will be used)
+  
+   Returns:
+       2D slices tensor of shape [num_slices, channels, H, W]
+   """
+   batch_size = volume_3d.shape[0]
+   depth = volume_3d.shape[2]  # Extract depth from volume_3d dimensions
+   
+   if indices is None:
+       if num_slices is None:
+           raise ValueError("num_slices must be specified if indices is None")
+       indices = torch.randint(0, depth, (num_slices,), device=volume_3d.device)
+   
+   # Randomly select samples for each slice
+   sample_indices = torch.randint(0, batch_size, (num_slices,), device=volume_3d.device) # type : ignore
+   
+   if plane == 'x':
+       # Extract axial slices (along depth dimension)
+       if num_slices is None:
+           # Return all slices
+           slices = volume_3d.permute(0, 2, 1, 3, 4).contiguous()  # [B, D, C, H, W]
+           total_slices = slices.shape[0] * slices.shape[1]  # B*D
+           return slices.view(-1, *slices.shape[2:]), torch.zeros(total_slices, dtype=torch.long, device=volume_3d.device)  # [B*D, C, H, W]
+       else:
+           slices = []
+           for i in range(num_slices):
+               sample_idx = sample_indices[i]
+               slice_idx = indices[i]
+               slices.append(volume_3d[sample_idx:sample_idx+1, :, slice_idx, :, :])  # [1, C, H, W]
+           return torch.cat(slices, dim=0), torch.zeros(num_slices, dtype=torch.long, device=volume_3d.device)  # [num_slices, C, H, W]
+  
+   elif plane == 'y':
+       # Extract coronal slices (along height dimension)
+       if num_slices is None:
+           slices = volume_3d.permute(0, 3, 1, 2, 4).contiguous()  # [B, H, C, D, W]
+           total_slices = slices.shape[0] * slices.shape[1]  # B*H
+           return slices.view(-1, *slices.shape[2:]), torch.ones(total_slices, dtype=torch.long, device=volume_3d.device)  # [B*H, C, D, W]
+       else:
+           slices = []
+           for i in range(num_slices):
+               sample_idx = sample_indices[i]
+               slice_idx = indices[i]
+               slices.append(volume_3d[sample_idx:sample_idx+1, :, :, slice_idx, :])  # [1, C, D, W]
+           return torch.cat(slices, dim=0), torch.ones(num_slices, dtype=torch.long, device=volume_3d.device)  # [num_slices, C, D, W]
+           
+   elif plane == 'z':
+       # Extract sagittal slices (along width dimension)
+       if num_slices is None:
+           slices = volume_3d.permute(0, 4, 1, 2, 3).contiguous()  # [B, W, C, D, H]
+           total_slices = slices.shape[0] * slices.shape[1]  # B*W
+           return slices.view(-1, *slices.shape[2:]), 2 * torch.ones(total_slices, dtype=torch.long, device=volume_3d.device)  # [B*W, C, D, H]
+       else:
+           slices = []
+           for i in range(num_slices):
+               sample_idx = sample_indices[i]
+               slice_idx = indices[i]
+               slices.append(volume_3d[sample_idx:sample_idx+1, :, :, :, slice_idx])  # [1, C, D, H]
+           return torch.cat(slices, dim=0), 2 * torch.ones(num_slices, dtype=torch.long, device=volume_3d.device)  # [num_slices, C, D, H]
+   else:
+       raise ValueError(f"Unknown plane: {plane}")
 
 def extract_slices(volume_3d, num_slices=5, indices=None, shuffle=True):
     """
