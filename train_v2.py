@@ -475,6 +475,7 @@ if __name__ == '__main__':
     parser.add_argument('--crops_per_image', type=int, default=10, help='number of crops per image extracted from each image in the dataset')
     parser.add_argument('--slices_per_axis', type=int, default=32)
     parser.add_argument('--num_timesteps', type=int, default=20)
+    parser.add_argument('--use_checkpoint', action='store_true', default=False, help='use checkpointing to save memory')
     parser.add_argument('--discriminator_update_frequency', type=int, default=5, help='ratio of discriminator updates to generator updates; similar to WGAN')
 
     parser.add_argument('--lr_g', type=float, default=1.5e-4, help='learning rate g')
