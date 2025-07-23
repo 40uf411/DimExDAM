@@ -471,6 +471,7 @@ if __name__ == '__main__':
     parser.add_argument('--num_epochs', type=int, default=100)
     parser.add_argument('--iter_per_epoch', type=int, default=100)
     parser.add_argument('--batch_size', type=int, default=8)
+    parser.add_argument('--crops_per_image', type=int, default=10, help='number of crops per image extracted from each image in the dataset')
     parser.add_argument('--slices_per_axis', type=int, default=32)
     parser.add_argument('--num_timesteps', type=int, default=20)
     parser.add_argument('--discriminator_update_frequency', type=int, default=5, help='ratio of discriminator updates to generator updates; similar to WGAN')
@@ -492,7 +493,6 @@ if __name__ == '__main__':
     parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
     parser.add_argument('--resblock_type', default='biggan', help='style of resnet block, choice in biggan and ddpm')
 
-    parser.add_argument('--use_perceptual_loss', action='store_true', default=False, help='use perceptual loss')
     parser.add_argument('--model', type=str, default="vgg19", help='model version')
     parser.add_argument('--layers', nargs='+', type=int, default=[8, 22, 17], help='layers to use')
     parser.add_argument('--used_weights', default="DEFAULT", help='weights to use')
