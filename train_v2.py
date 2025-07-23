@@ -268,10 +268,10 @@ def generator_step(args, device, planes, netG, optG, scalerG, netD, pos_coeff, x
     netG.zero_grad()
     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t)
     indices = torch.randint(0, args.image_size, (args.slices_per_axis,), device=device)
-    cur = extract_plane_slices(x_3d, 'x', args.slices_per_axis, indices)
-    prev = extract_plane_slices(x_3d_prev, 'x', args.slices_per_axis, indices)
+    cur_x, labels = extract_plane_slices(x_3d, 'x', args.slices_per_axis, indices)
+    prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.slices_per_axis, indices)
     t_exp = t.unsqueeze(1).repeat(1, args.slices_per_axis).view(-1)
-    out_fake_G = netD(cur, t_exp, prev).view(-1)
+    out_fake_G = netD(cur_x, t_exp, labels, prev_x).view(-1)
     if args.loss_type == 'non-saturating':
         gen_loss += F.softplus(-out_fake_G).mean()
     elif args.loss_type == 'wgan':
@@ -291,10 +291,10 @@ def discriminator_fake_step(args, x_3d, x_3d_prev, t, netD, optD, scalerD, devic
     from score_sde.models.utils import extract_plane_slices
     netD.zero_grad()
     indices = torch.randint(0, args.image_size, (args.slices_per_axis,), device=device)
-    cur_x = extract_plane_slices(x_3d, 'x', args.slices_per_axis, indices)
-    prev_x = extract_plane_slices(x_3d_prev, 'x', args.slices_per_axis, indices)
+    cur_x, labels = extract_plane_slices(x_3d, 'x', args.slices_per_axis, indices)
+    prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.slices_per_axis, indices)
     t_exp = t.unsqueeze(1).repeat(1, args.slices_per_axis).view(-1)
-    out_fake_x = netD(cur_x.detach(), t_exp, prev_x.detach()).view(-1)
+    out_fake_x = netD(cur_x.detach(), t_exp, labels, prev_x.detach()).view(-1)
     if args.loss_type == 'non-saturating':
         loss_fake = F.softplus(out_fake_x).mean()
     elif args.loss_type == 'wgan':
