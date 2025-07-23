@@ -462,6 +462,7 @@ if __name__ == '__main__':
     
     parser.add_argument('--dataset', default='custom', help='name of dataset')
     parser.add_argument('--image_size', type=int, default=64)
+    parser.add_argument('--scale_factor', type=float, default=1.0, help='scale factor for image resizing')
     parser.add_argument('--data_paths', help='paths to the images of dataset', default={
         'x': ['/export/home/aaouf/workspace/images/illite_slices/slice_xy_center.tiff'],
         'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
