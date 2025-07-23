@@ -347,7 +347,8 @@ def discriminator_real_step(args, device, real_data, real_labels, coeff, iterati
 
 def denoising_step(args, device, netG, pos_coeff, x_3d_prev, t):
     z = torch.randn(args.batch_size, args.nz, device=device)
-    with autocast(dtype=torch.float16):
+    device_type = device.type if hasattr(device, 'type') else str(device).split(':')[0]
+    with autocast(device_type, dtype=torch.float16):
         x0 = netG(x_3d_prev, t, z)
     x_3d = sample_posterior(pos_coeff, x0, x_3d_prev, t)#.detach()
     return x_3d
