@@ -293,8 +293,7 @@ def discriminator_fake_step(args, x_3d, x_3d_prev, t, netD, optD, scalerD, devic
     indices = torch.randint(0, args.image_size, (args.slices_per_axis,), device=device)
     cur_x, labels = extract_plane_slices(x_3d, 'x', args.slices_per_axis, indices)
     prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.slices_per_axis, indices)
-    t_exp = t.unsqueeze(1).repeat(1, args.slices_per_axis).view(-1)
-    out_fake_x = netD(cur_x.detach(), t_exp, labels, prev_x.detach()).view(-1)
+    out_fake_x = netD(cur_x.detach(), t, labels, prev_x.detach()).view(-1)
     if args.loss_type == 'non-saturating':
         loss_fake = F.softplus(out_fake_x).mean()
     elif args.loss_type == 'wgan':
@@ -430,16 +429,17 @@ def train(args):
             # old_id = id(x_3d)
             for t_idx in reversed(range(0, args.num_timesteps)):
                 t = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
+                t_fake = torch.full((args.slices_per_axis,), t_idx, dtype=torch.int64, device=device)
                 with torch.no_grad():
                     x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t)
                 # --- Discriminator Real data update ---
                 errD_real_total += discriminator_real_step(args, device, real_data, real_labels, coeff, iteration, t, netD, optD, scalerD).item()
                 # --- Discriminator Fake data update ---
-                errD_fake_total += discriminator_fake_step(args, x_3d, x_3d_prev, t, netD, optD, scalerD, device).item()
+                errD_fake_total += discriminator_fake_step(args, x_3d, x_3d_prev, t_fake, netD, optD, scalerD, device).item()
                 # --- Generator update ---
                 if iteration % args.discriminator_update_frequency != 0:
                     continue
-                x_3d, gen_loss = generator_step(args, device, planes, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t, data_loaders, data_iters, coeff)
+                x_3d, gen_loss = generator_step(args, device, planes, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t_fake, data_loaders, data_iters, coeff)
                 errG_total += gen_loss.item()
                 # Update for next timestep
                 x_3d_prev = x_3d.detach()
