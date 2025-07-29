@@ -262,7 +262,7 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_co
                 experiment.log_image(arr, name=f"{axis}_sample_{i}_epoch_{epoch}")
 
 
-def generator_step(args, device, planes, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t, data_loaders, data_iters, coeff):
+def generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t):
     from score_sde.models.utils import extract_plane_slices
     gen_loss = 0.
     netG.zero_grad()
@@ -270,8 +270,7 @@ def generator_step(args, device, planes, netG, optG, scalerG, netD, pos_coeff, x
     indices = torch.randint(0, args.image_size, (args.slices_per_axis,), device=device)
     cur_x, labels = extract_plane_slices(x_3d, 'x', args.slices_per_axis, indices)
     prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.slices_per_axis, indices)
-    t_exp = t.unsqueeze(1).repeat(1, args.slices_per_axis).view(-1)
-    out_fake_G = netD(cur_x, t_exp, labels, prev_x).view(-1)
+    out_fake_G = netD(cur_x, t, labels, prev_x).view(-1)
     if args.loss_type == 'non-saturating':
         gen_loss += F.softplus(-out_fake_G).mean()
     elif args.loss_type == 'wgan':
@@ -439,7 +438,7 @@ def train(args):
                 # --- Generator update ---
                 if iteration % args.discriminator_update_frequency != 0:
                     continue
-                x_3d, gen_loss = generator_step(args, device, planes, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t_fake, data_loaders, data_iters, coeff)
+                x_3d, gen_loss = generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t_fake)
                 errG_total += gen_loss.item()
                 # Update for next timestep
                 x_3d_prev = x_3d.detach()
