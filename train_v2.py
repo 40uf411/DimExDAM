@@ -284,7 +284,7 @@ def generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev
     scalerG.update()
     if args.ema:
         optG.swap_parameters_with_ema(store_params_in_ema=True)
-    return x_3d,gen_loss
+    return gen_loss
 
 def discriminator_fake_step(args, x_3d, x_3d_prev, t, netD, optD, scalerD, device):
     from score_sde.models.utils import extract_plane_slices
@@ -441,7 +441,7 @@ def train(args):
                 # --- Generator update ---
                 if args.discriminator_update_frequency > 0 and iteration % args.discriminator_update_frequency != 0:
                     continue
-                x_3d, gen_loss = generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t, t_fake)
+                gen_loss = generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t, t_fake)
                 errG_total += gen_loss.item()
                 # Update for next timestep
                 x_3d_prev = x_3d.detach()
