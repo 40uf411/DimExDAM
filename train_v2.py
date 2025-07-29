@@ -347,10 +347,10 @@ def denoising_step(args, device, netG, pos_coeff, x_3d_prev, t):
     z = torch.randn(args.batch_size, args.nz, device=device)
     device_type = device.type if hasattr(device, 'type') else str(device).split(':')[0]
     print(t)
-    print(x_3d_prev.shape, x_3d_prev.dtype, x_3d_prev.max(), x_3d_prev.min())
+    print(x_3d_prev.shape, x_3d_prev.dtype, x_3d_prev.max().item(), x_3d_prev.min().item())
     with autocast(device_type, dtype=torch.float16):
         x0 = netG(x_3d_prev, t, z)
-    print(x0.shape, x0.dtype, x0.max(), x0.min())
+    print(x0.shape, x0.dtype, x0.max().item(), x0.min().item())
     x_3d = sample_posterior(pos_coeff, x0, x_3d_prev, t)#.detach()
     return x_3d
 
