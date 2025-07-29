@@ -266,7 +266,7 @@ def generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev
     from score_sde.models.utils import extract_plane_slices
     gen_loss = 0.
     netG.zero_grad()
-    x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t)
+    x_3d = denoising_step(args, device, netG, pos_coeff, x_3d_prev, t_exp)
     indices = torch.randint(0, args.image_size, (args.slices_per_axis,), device=device)
     cur_x, labels = extract_plane_slices(x_3d, 'x', args.slices_per_axis, indices)
     prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.slices_per_axis, indices)
