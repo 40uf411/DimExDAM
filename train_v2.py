@@ -436,7 +436,7 @@ def train(args):
                 # --- Discriminator Fake data update ---
                 errD_fake_total += discriminator_fake_step(args, x_3d, x_3d_prev, t_fake, netD, optD, scalerD, device).item()
                 # --- Generator update ---
-                if iteration % args.discriminator_update_frequency != 0:
+                if args.discriminator_update_frequency > 0 and iteration % args.discriminator_update_frequency != 0:
                     continue
                 x_3d, gen_loss = generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t, t_fake)
                 errG_total += gen_loss.item()
@@ -471,12 +471,12 @@ if __name__ == '__main__':
     
     parser.add_argument('--num_epochs', type=int, default=100)
     parser.add_argument('--iter_per_epoch', type=int, default=100)
-    parser.add_argument('--batch_size', type=int, default=8)
+    parser.add_argument('--batch_size', type=int, default=2)
     parser.add_argument('--crops_per_image', type=int, default=10, help='number of crops per image extracted from each image in the dataset')
     parser.add_argument('--slices_per_axis', type=int, default=32)
-    parser.add_argument('--num_timesteps', type=int, default=20)
+    parser.add_argument('--num_timesteps', type=int, default=2)
     parser.add_argument('--use_checkpoint', action='store_true', default=False, help='use checkpointing to save memory')
-    parser.add_argument('--discriminator_update_frequency', type=int, default=5, help='ratio of discriminator updates to generator updates; similar to WGAN')
+    parser.add_argument('--discriminator_update_frequency', type=int, default=0, help='ratio of discriminator updates to generator updates; similar to WGAN')
 
     parser.add_argument('--lr_g', type=float, default=1.5e-4, help='learning rate g')
     parser.add_argument('--lr_d', type=float, default=1e-4, help='learning rate d')
@@ -490,11 +490,12 @@ if __name__ == '__main__':
     parser.add_argument('--r1_gamma', type=float, default=15.0, help='coef for r1 reg')
     parser.add_argument('--lazy_reg', type=int, default=1, help='lazy regulariation.')
     
-    parser.add_argument('--num_channels_dae', type=int, default=128, help='number of initial channels in denosing model')
+    parser.add_argument('--num_channels_dae', type=int, default=32, help='number of initial channels in denosing model')
     parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 3, 4], help='channel multiplier')
     parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
     parser.add_argument('--resblock_type', default='biggan', help='style of resnet block, choice in biggan and ddpm')
 
+    # params for perceptual loss / currently not used
     parser.add_argument('--model', type=str, default="vgg19", help='model version')
     parser.add_argument('--layers', nargs='+', type=int, default=[8, 22, 17], help='layers to use')
     parser.add_argument('--used_weights', default="DEFAULT", help='weights to use')
