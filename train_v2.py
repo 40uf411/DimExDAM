@@ -262,7 +262,7 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_co
                 experiment.log_image(arr, name=f"{axis}_sample_{i}_epoch_{epoch}")
 
 
-def generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t):
+def generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t_exp, t):
     from score_sde.models.utils import extract_plane_slices
     gen_loss = 0.
     netG.zero_grad()
@@ -438,7 +438,7 @@ def train(args):
                 # --- Generator update ---
                 if iteration % args.discriminator_update_frequency != 0:
                     continue
-                x_3d, gen_loss = generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t_fake)
+                x_3d, gen_loss = generator_step(args, device, netG, optG, scalerG, netD, pos_coeff, x_3d_prev, t, t_fake)
                 errG_total += gen_loss.item()
                 # Update for next timestep
                 x_3d_prev = x_3d.detach()
