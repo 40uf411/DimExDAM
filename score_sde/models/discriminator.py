@@ -235,6 +235,7 @@ class Discriminator_large(nn.Module):
         self.stddev_feat = 1
 
     def forward(self, x, t, p, x_t):
+        print(x.shape, t.shape, p.shape, x_t.shape)
         t_embed = self.act(self.t_embed(t))
         p_embed = self.act(self.p_embed(p))
         all_embedded = self.embed_fusion(torch.cat((t_embed, p_embed), dim=-1))
