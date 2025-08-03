@@ -94,7 +94,8 @@ class Conv3d(nn.Module):
   def __init__(self, in_ch, out_ch, kernel, up=False, down=False,
                resample_kernel=(1, 3, 3, 1),
                use_bias=True,
-               kernel_init=None):
+               kernel_init=None,
+               use_native=True):
     super().__init__()
     assert not (up and down)
     assert kernel >= 1 and kernel % 2 == 1
@@ -109,12 +110,13 @@ class Conv3d(nn.Module):
     self.resample_kernel = resample_kernel
     self.kernel = kernel
     self.use_bias = use_bias
+    self.use_native = use_native
 
   def forward(self, x):
     if self.up:
-      x = upsample_conv_3d(x, self.weight, k=self.resample_kernel)
+      x = upsample_conv_3d(x, self.weight, k=self.resample_kernel, use_native=self.use_native)
     elif self.down:
-      x = conv_downsample_3d(x, self.weight, k=self.resample_kernel)
+      x = conv_downsample_3d(x, self.weight, k=self.resample_kernel, use_native=self.use_native)
     else:
       x = F.conv3d(x, self.weight, stride=1, padding=self.kernel // 2)
 
@@ -217,7 +219,7 @@ def upsample_conv_2d(x, w, k=None, factor=2, gain=1):
   return upfirdn2d(x, torch.tensor(k, device=x.device),
                    pad=((p + 1) // 2 + factor - 1, p // 2 + 1))
 
-def upsample_conv_3d(x, w, k=None, factor=2, gain=1):
+def upsample_conv_3d(x, w, k=None, factor=2, gain=1, use_native=True):
   """Fused `upsample_3d()` followed by `tf.nn.conv3d()`.
 
      Padding is performed only once at the beginning, not between the
@@ -279,7 +281,7 @@ def upsample_conv_3d(x, w, k=None, factor=2, gain=1):
   x = F.conv_transpose3d(x, w, stride=stride, output_padding=output_padding, padding=0)
 
   return upfirdn3d(x, torch.tensor(k, device=x.device),
-                   pad=((p + 1) // 2 + factor - 1, p // 2 + 1))
+                   pad=((p + 1) // 2 + factor - 1, p // 2 + 1), use_native=use_native)
 
 def conv_downsample_2d(x, w, k=None, factor=2, gain=1):
   """Fused `tf.nn.conv2d()` followed by `downsample_2d()`.
@@ -317,7 +319,7 @@ def conv_downsample_2d(x, w, k=None, factor=2, gain=1):
                 pad=((p + 1) // 2, p // 2))
   return F.conv2d(x, w, stride=s, padding=0)
 
-def conv_downsample_3d(x, w, k=None, factor=2, gain=1):
+def conv_downsample_3d(x, w, k=None, factor=2, gain=1, use_native=True):
   """Fused `tf.nn.conv3d()` followed by `downsample_3d()`.
 
     Padding is performed only once at the beginning, not between the operations.
@@ -350,7 +352,7 @@ def conv_downsample_3d(x, w, k=None, factor=2, gain=1):
   p = (k.shape[0] - factor) + (convW - 1)
   s = [factor, factor, factor]
   x = upfirdn3d(x, torch.tensor(k, device=x.device),
-                pad=((p + 1) // 2, p // 2))
+                pad=((p + 1) // 2, p // 2), use_native=use_native)
   return F.conv3d(x, w, stride=s, padding=0)
 
 
@@ -385,7 +387,7 @@ def upsample_2d(x, k=None, factor=2, gain=1):
   return upfirdn2d(x, torch.tensor(k, device=x.device),
                    up=factor, pad=((p + 1) // 2 + factor - 1, p // 2))
 
-def upsample_3d(x, k=None, factor=2, gain=1):
+def upsample_3d(x, k=None, factor=2, gain=1, use_native=True):
   r"""Upsample a batch of 3D images with the given filter.
 
     Accepts a batch of 3D images of the shape `[N, C, D, H, W]` or `[N, D, H, W, C]`
@@ -414,7 +416,7 @@ def upsample_3d(x, k=None, factor=2, gain=1):
   k = _setup_kernel_3d(k) * (gain * (factor ** 3))
   p = k.shape[0] - factor
   return upfirdn3d(x, torch.tensor(k, device=x.device),
-                   up=factor, pad=((p + 1) // 2 + factor - 1, p // 2))
+                   up=factor, pad=((p + 1) // 2 + factor - 1, p // 2), use_native=use_native)
 
 def downsample_2d(x, k=None, factor=2, gain=1):
   r"""Downsample a batch of 2D images with the given filter.
@@ -448,7 +450,7 @@ def downsample_2d(x, k=None, factor=2, gain=1):
   return upfirdn2d(x, torch.tensor(k, device=x.device),
                    down=factor, pad=((p + 1) // 2, p // 2))
 
-def downsample_3d(x, k=None, factor=2, gain=1):
+def downsample_3d(x, k=None, factor=2, gain=1, use_native=True):
   r"""Downsample a batch of 3D images with the given filter.
 
     Accepts a batch of 3D images of the shape `[N, C, D, H, W]` or `[N, D, H, W, C]`
@@ -478,4 +480,4 @@ def downsample_3d(x, k=None, factor=2, gain=1):
   k = _setup_kernel_3d(k) * gain
   p = k.shape[0] - factor
   return upfirdn3d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
-                   down=factor, pad=((p + 1) // 2, p // 2))
+                   down=factor, pad=((p + 1) // 2, p // 2), use_native=use_native)

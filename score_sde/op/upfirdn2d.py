@@ -103,7 +103,7 @@ class UpFirDn2dBackward(Function):
 class UpFirDn3dBackward(Function):
     @staticmethod
     def forward(
-        ctx, grad_output, kernel, grad_kernel, up, down, pad, g_pad, in_size, out_size
+        ctx, grad_output, kernel, grad_kernel, up, down, pad, g_pad, in_size, out_size, use_native=True
     ):
 
         up_x, up_y, up_z = up
@@ -325,8 +325,8 @@ def upfirdn2d(input, kernel, up=1, down=1, pad=(0, 0)):
 
     return out
 
-def upfirdn3d(input, kernel, up=1, down=1, pad=(0, 0)):
-    if input.device.type == "cpu":
+def upfirdn3d(input, kernel, up=1, down=1, pad=(0, 0), use_native=True):
+    if input.device.type == "cpu" or use_native:
         return upfirdn3d_native(
             input, kernel, up, up, up, down, down, down, pad[0], pad[1], pad[0], pad[1], pad[0], pad[1]
         )
@@ -353,7 +353,7 @@ def upfirdn2d_ada(input, kernel, up=1, down=1, pad=(0, 0)):
 
     return out
 
-def upfirdn3d_ada(input, kernel, up=1, down=1, pad=(0, 0, 0)):
+def upfirdn3d_ada(input, kernel, up=1, down=1, pad=(0, 0, 0), use_native=True):
     if not isinstance(up, abc.Iterable):
         up = (up, up, up)
     if not isinstance(down, abc.Iterable):
@@ -368,7 +368,7 @@ def upfirdn3d_ada(input, kernel, up=1, down=1, pad=(0, 0, 0)):
     else:
         raise ValueError(f"pad must be len 1, 3 or 6, got {len(pad)}")
 
-    if input.device.type == "cpu":
+    if input.device.type == "cpu" or use_native:
         return upfirdn3d_native(input, kernel, *up, *down, *pad)
     else:
         return UpFirDn3d.apply(input, kernel, up, down, pad)

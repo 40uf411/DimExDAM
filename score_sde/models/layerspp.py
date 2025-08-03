@@ -198,8 +198,9 @@ class Upsample(nn.Module):
 
 class Upsample3D(nn.Module):
   def __init__(self, in_ch=None, out_ch=None, with_conv=False, fir=False,
-               fir_kernel=(1, 3, 3, 1)):
+               fir_kernel=(1, 3, 3, 1), use_native=True):
     super().__init__()
+    self.use_native = use_native
     out_ch = out_ch if out_ch else in_ch
     if not fir:
       if with_conv:
@@ -210,7 +211,8 @@ class Upsample3D(nn.Module):
                                                    kernel=3, up=True,
                                                    resample_kernel=fir_kernel,
                                                    use_bias=True,
-                                                   kernel_init=default_init())
+                                                   kernel_init=default_init(),
+                                                   use_native=self.use_native)
     self.fir = fir
     self.with_conv = with_conv
     self.fir_kernel = fir_kernel
@@ -224,7 +226,7 @@ class Upsample3D(nn.Module):
         h = self.Conv_0(h)
     else:
       if not self.with_conv:
-        h = up_or_down_sampling.upsample_3d(x, self.fir_kernel, factor=2)
+        h = up_or_down_sampling.upsample_3d(x, self.fir_kernel, factor=2, use_native=self.use_native)
       else:
         h = self.Conv3d_0(x)
 
@@ -268,9 +270,10 @@ class Downsample(nn.Module):
 
 class Downsample3D(nn.Module):
   def __init__(self, in_ch=None, out_ch=None, with_conv=False, fir=False,
-               fir_kernel=(1, 3, 3, 1)):
+               fir_kernel=(1, 3, 3, 1), use_native=True):
     super().__init__()
     out_ch = out_ch if out_ch else in_ch
+    self.use_native = use_native
     if not fir:
       if with_conv:
         self.Conv_0 = conv3x3x3(in_ch, out_ch, stride=2, padding=0)
@@ -280,7 +283,8 @@ class Downsample3D(nn.Module):
                                                    kernel=3, down=True,
                                                    resample_kernel=fir_kernel,
                                                    use_bias=True,
-                                                   kernel_init=default_init())
+                                                   kernel_init=default_init(),
+                                                   use_native=self.use_native)
     self.fir = fir
     self.fir_kernel = fir_kernel
     self.with_conv = with_conv
@@ -296,7 +300,7 @@ class Downsample3D(nn.Module):
         x = F.avg_pool3d(x, 2, stride=2)
     else:
       if not self.with_conv:
-        x = up_or_down_sampling.downsample_3d(x, self.fir_kernel, factor=2)
+        x = up_or_down_sampling.downsample_3d(x, self.fir_kernel, factor=2, use_native=self.use_native)
       else:
         x = self.Conv3d_0(x)
 
@@ -467,7 +471,7 @@ class ResnetBlockBigGANpp_Adagn(nn.Module):
 
 class ResnetBlockBigGANpp_Adagn3D(nn.Module):
     """BigGAN‐style ResBlock with AdaGN & optional FIR up/down in 3D."""
-    def __init__(self, act: nn.Module, in_ch: int,out_ch = None, temb_dim = None, zemb_dim = None, up: bool = False,down: bool = False,dropout: float = 0.1, fir: bool = False, fir_kernel: tuple = (1, 3, 3, 1), skip_rescale: bool = True, init_scale: float = 0.):
+    def __init__(self, act: nn.Module, in_ch: int,out_ch = None, temb_dim = None, zemb_dim = None, up: bool = False,down: bool = False,dropout: float = 0.1, fir: bool = False, fir_kernel: tuple = (1, 3, 3, 1), skip_rescale: bool = True, init_scale: float = 0., use_native: bool = False):
         super().__init__()
         out_ch = out_ch or in_ch
 
@@ -479,6 +483,7 @@ class ResnetBlockBigGANpp_Adagn3D(nn.Module):
         self.fir        = fir
         self.fir_kernel = fir_kernel
         self.skip_rescale = skip_rescale
+        self.use_native = use_native
 
         self.GroupNorm_0 = AdaptiveGroupNorm3D(min(in_ch // 4, 32), in_ch, zemb_dim)
         self.Conv_0      = conv3x3x3(in_ch, out_ch)
@@ -499,16 +504,16 @@ class ResnetBlockBigGANpp_Adagn3D(nn.Module):
 
         if self.up:
             if self.fir:
-                h = up_or_down_sampling.upsample_3d(h, self.fir_kernel, factor=2)
-                x = up_or_down_sampling.upsample_3d(x, self.fir_kernel, factor=2)
+                h = up_or_down_sampling.upsample_3d(h, self.fir_kernel, factor=2, use_native=self.use_native)
+                x = up_or_down_sampling.upsample_3d(x, self.fir_kernel, factor=2, use_native=self.use_native)
             else:
                 h = up_or_down_sampling.naive_upsample_3d(h, factor=2)
                 x = up_or_down_sampling.naive_upsample_3d(x, factor=2)
 
         elif self.down:
             if self.fir:
-                h = up_or_down_sampling.downsample_3d(h, self.fir_kernel, factor=2)
-                x = up_or_down_sampling.downsample_3d(x, self.fir_kernel, factor=2)
+                h = up_or_down_sampling.downsample_3d(h, self.fir_kernel, factor=2, use_native=self.use_native)
+                x = up_or_down_sampling.downsample_3d(x, self.fir_kernel, factor=2, use_native=self.use_native)
             else:
                 h = up_or_down_sampling.naive_downsample_3d(h, factor=2)
                 x = up_or_down_sampling.naive_downsample_3d(x, factor=2)
@@ -620,6 +625,7 @@ class ResnetBlockBigGANpp_Adagn_one3D(nn.Module):
         fir_kernel: tuple = (1, 3, 3, 1),
         skip_rescale: bool = True,
         init_scale: float = 0.,
+        use_native: bool = False
     ):
         super().__init__()
         out_ch = out_ch or in_ch
@@ -632,6 +638,7 @@ class ResnetBlockBigGANpp_Adagn_one3D(nn.Module):
         self.fir         = fir
         self.fir_kernel  = fir_kernel
         self.skip_rescale= skip_rescale
+        self.use_native  = use_native
 
         # First norm + conv
         self.GroupNorm_0 = AdaptiveGroupNorm3D(min(in_ch // 4, 32), in_ch, zemb_dim)
@@ -659,16 +666,16 @@ class ResnetBlockBigGANpp_Adagn_one3D(nn.Module):
         # Up/down‐sampling step (volumetric)
         if self.up:
             if self.fir:
-                h = up_or_down_sampling.upsample_3d(h, self.fir_kernel, factor=2)
-                x = up_or_down_sampling.upsample_3d(x, self.fir_kernel, factor=2)
+                h = up_or_down_sampling.upsample_3d(h, self.fir_kernel, factor=2, use_native=self.use_native)
+                x = up_or_down_sampling.upsample_3d(x, self.fir_kernel, factor=2, use_native=self.use_native)
             else:
                 h = up_or_down_sampling.naive_upsample_3d(h, factor=2)
                 x = up_or_down_sampling.naive_upsample_3d(x, factor=2)
 
         elif self.down:
             if self.fir:
-                h = up_or_down_sampling.downsample_3d(h, self.fir_kernel, factor=2)
-                x = up_or_down_sampling.downsample_3d(x, self.fir_kernel, factor=2)
+                h = up_or_down_sampling.downsample_3d(h, self.fir_kernel, factor=2, use_native=self.use_native)
+                x = up_or_down_sampling.downsample_3d(x, self.fir_kernel, factor=2, use_native=self.use_native)
             else:
                 h = up_or_down_sampling.naive_downsample_3d(h, factor=2)
                 x = up_or_down_sampling.naive_downsample_3d(x, factor=2)
