@@ -167,29 +167,27 @@ class Posterior_Coefficients():
         
         self.posterior_log_variance_clipped = torch.log(self.posterior_variance.clamp(min=1e-20))
 
-def sample_posterior(coefficients, x_0,x_t, t):
-    
+def sample_posterior(coefficients, x_0, x_t, t):
     def q_posterior(x_0, x_t, t):
         mean = (
             extract(coefficients.posterior_mean_coef1, t, x_t.shape) * x_0
             + extract(coefficients.posterior_mean_coef2, t, x_t.shape) * x_t
         )
         var = extract(coefficients.posterior_variance, t, x_t.shape)
-        log_var_clipped = extract(coefficients.posterior_log_variance_clipped, t, x_t.shape)
+        log_var_clipped = extract(
+            coefficients.posterior_log_variance_clipped, t, x_t.shape)
         return mean, var, log_var_clipped
-    
-  
+
     def p_sample(x_0, x_t, t):
         mean, _, log_var = q_posterior(x_0, x_t, t)
-        
         noise = torch.randn_like(x_t)
-        
         nonzero_mask = (1 - (t == 0).type(torch.float32))
-
-        return mean + nonzero_mask[:,None,None,None,None] * torch.exp(0.5 * log_var) * noise
-            
+        if len(nonzero_mask.shape) == 1:
+            nonzero_mask = nonzero_mask[:, None, None, None, None]
+        else:
+            nonzero_mask = nonzero_mask[:, None, None, None]  # For 2D
+        return mean + nonzero_mask * torch.exp(0.5 * log_var) * noise
     sample_x_pos = p_sample(x_0, x_t, t)
-    
     return sample_x_pos
 
 def sample_from_model_3d(coefficients, generator, n_time, x_init, opt):
