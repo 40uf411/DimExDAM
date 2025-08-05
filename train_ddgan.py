@@ -485,11 +485,11 @@ if __name__ == '__main__':
     parser.add_argument('--beta_max', type=float, default=20.,
                             help='beta_max for diffusion')
     
-    parser.add_argument('--num_channels_dae', type=int, default=32,
+    parser.add_argument('--num_channels_dae', type=int, default=64,
                             help='number of initial channels in denosing model')
     parser.add_argument('--n_mlp', type=int, default=3,
                             help='number of mlp layers for z')
-    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 3], help='channel multiplier')
+    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='channel multiplier')
 
     parser.add_argument('--num_res_blocks', type=int, default=1,
                             help='number of resnet blocks per scale')
@@ -554,7 +554,7 @@ if __name__ == '__main__':
                             help='use EMA or not')
     parser.add_argument('--ema_decay', type=float, default=0.9999, help='decay rate for EMA')
     
-    parser.add_argument('--r1_gamma', type=float, default=0.05, help='coef for r1 reg')
+    parser.add_argument('--r1_gamma', type=float, default=0.5, help='coef for r1 reg')
     parser.add_argument('--lazy_reg', type=int, default=None,
                         help='lazy regulariation.')
 
