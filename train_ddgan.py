@@ -236,7 +236,7 @@ def get_models(args, device):
 
 def save_images_grid(images, filename="tmp.png"):
     if isinstance(images, list):
-        imgs = torch.stack(images)
+        imgs = images[0]
     if isinstance(images, torch.Tensor):
         imgs = images
     else:
