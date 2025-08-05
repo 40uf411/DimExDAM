@@ -235,6 +235,8 @@ def get_models(args, device):
     return netG,optG,schedulerG,scalerG,netD,optD,scalerD,schedulerD
 
 def save_images_grid(images, filename="tmp.png"):
+    if isinstance(images, list):
+        imgs = torch.stack(images)
     if isinstance(images, torch.Tensor):
         imgs = images
     else:
