@@ -376,10 +376,11 @@ def train(args):
             optD.zero_grad()
             # Disc: real
             real_data = x.to(device, non_blocking=True)
+            labels = y.to(device, non_blocking=True)
             t = torch.randint(0, args.num_timesteps, (real_data.size(0),), device=device)
             x_t, x_tp1 = q_sample_pairs(coeff, real_data, t)
             x_t.requires_grad = True
-            D_real = netD(x_t, t, y, x_tp1.detach()).view(-1)
+            D_real = netD(x_t, t, labels, x_tp1.detach()).view(-1)
             errD_real = F.softplus(-D_real)
             errD_real = errD_real.mean()
             errD_real.backward(retain_graph=True)
