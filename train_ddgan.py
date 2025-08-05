@@ -290,12 +290,12 @@ def log_comet_models(experiment, netG, exp_path, epoch):
 def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, epoch):
     with torch.no_grad():
         x0 = create_random_3d_noise(
-            args.batch_size, args.num_channels,
+            args.generated_images, args.num_channels,
             args.image_size, args.image_size, args.image_size,
             device
         )
         fake = sample_from_model_3d(pos_coeff, netG, args.num_timesteps, x0, args)
-        BS = args.batch_size
+        BS = args.generated_images
         S = 25  # slices per axis in the grid
         for i in range(BS):
             vol = fake[i]  # shape [C, D, H, W]
