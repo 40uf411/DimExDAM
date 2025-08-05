@@ -186,7 +186,7 @@ def sample_posterior(coefficients, x_0,x_t, t):
         
         nonzero_mask = (1 - (t == 0).type(torch.float32))
 
-        return mean + nonzero_mask[:,None,None,None] * torch.exp(0.5 * log_var) * noise
+        return mean + nonzero_mask[:,None,None,None,None] * torch.exp(0.5 * log_var) * noise
             
     sample_x_pos = p_sample(x_0, x_t, t)
     
@@ -369,6 +369,7 @@ def train(args):
         global_step, epoch, init_epoch = 0, 0, 0
     
     for epoch in range(init_epoch, args.num_epoch+1):
+        print(f"Epoch {epoch}/{args.num_epoch}")
         for iteration, (x, y) in enumerate(data_loader):
             for p in netD.parameters():  
                 p.requires_grad = True
