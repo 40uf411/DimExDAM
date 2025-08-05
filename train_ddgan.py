@@ -516,6 +516,7 @@ if __name__ == '__main__':
         'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
         'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
     })
+    parser.add_argument('--crops_per_image', type=int, default=10, help='number of crops per image extracted from each image in the dataset')
     parser.add_argument('--nz', type=int, default=100)
     parser.add_argument('--num_timesteps', type=int, default=2)
 
