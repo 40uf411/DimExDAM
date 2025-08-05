@@ -198,7 +198,7 @@ class Upsample(nn.Module):
 
 class Upsample3D(nn.Module):
   def __init__(self, in_ch=None, out_ch=None, with_conv=False, fir=False,
-               fir_kernel=(1, 3, 3, 1), use_native=True):
+               fir_kernel=(1, 3, 3, 1), use_native=False):
     super().__init__()
     self.use_native = use_native
     out_ch = out_ch if out_ch else in_ch
@@ -270,7 +270,7 @@ class Downsample(nn.Module):
 
 class Downsample3D(nn.Module):
   def __init__(self, in_ch=None, out_ch=None, with_conv=False, fir=False,
-               fir_kernel=(1, 3, 3, 1), use_native=True):
+               fir_kernel=(1, 3, 3, 1), use_native=False):
     super().__init__()
     out_ch = out_ch if out_ch else in_ch
     self.use_native = use_native

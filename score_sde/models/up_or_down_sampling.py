@@ -95,7 +95,7 @@ class Conv3d(nn.Module):
                resample_kernel=(1, 3, 3, 1),
                use_bias=True,
                kernel_init=None,
-               use_native=True):
+               use_native=False):
     super().__init__()
     assert not (up and down)
     assert kernel >= 1 and kernel % 2 == 1
@@ -219,7 +219,7 @@ def upsample_conv_2d(x, w, k=None, factor=2, gain=1):
   return upfirdn2d(x, torch.tensor(k, device=x.device),
                    pad=((p + 1) // 2 + factor - 1, p // 2 + 1))
 
-def upsample_conv_3d(x, w, k=None, factor=2, gain=1, use_native=True):
+def upsample_conv_3d(x, w, k=None, factor=2, gain=1, use_native=False):
   """Fused `upsample_3d()` followed by `tf.nn.conv3d()`.
 
      Padding is performed only once at the beginning, not between the
@@ -319,7 +319,7 @@ def conv_downsample_2d(x, w, k=None, factor=2, gain=1):
                 pad=((p + 1) // 2, p // 2))
   return F.conv2d(x, w, stride=s, padding=0)
 
-def conv_downsample_3d(x, w, k=None, factor=2, gain=1, use_native=True):
+def conv_downsample_3d(x, w, k=None, factor=2, gain=1, use_native=False):
   """Fused `tf.nn.conv3d()` followed by `downsample_3d()`.
 
     Padding is performed only once at the beginning, not between the operations.
@@ -387,7 +387,7 @@ def upsample_2d(x, k=None, factor=2, gain=1):
   return upfirdn2d(x, torch.tensor(k, device=x.device),
                    up=factor, pad=((p + 1) // 2 + factor - 1, p // 2))
 
-def upsample_3d(x, k=None, factor=2, gain=1, use_native=True):
+def upsample_3d(x, k=None, factor=2, gain=1, use_native=False):
   r"""Upsample a batch of 3D images with the given filter.
 
     Accepts a batch of 3D images of the shape `[N, C, D, H, W]` or `[N, D, H, W, C]`
@@ -450,7 +450,7 @@ def downsample_2d(x, k=None, factor=2, gain=1):
   return upfirdn2d(x, torch.tensor(k, device=x.device),
                    down=factor, pad=((p + 1) // 2, p // 2))
 
-def downsample_3d(x, k=None, factor=2, gain=1, use_native=True):
+def downsample_3d(x, k=None, factor=2, gain=1, use_native=False):
   r"""Downsample a batch of 3D images with the given filter.
 
     Accepts a batch of 3D images of the shape `[N, C, D, H, W]` or `[N, D, H, W, C]`
