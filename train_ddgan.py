@@ -328,17 +328,6 @@ def train(args):
     torch.cuda.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
     device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
-    
-    dataset = MSSliceDataset(args.data_paths, crop_size=args.image_size, crops_per_image=args.crops_per_image, scale_factor=args.scale_factor, return_range='-11', deterministic=True, seed=args.seed)
-    data_loader = torch.utils.data.DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=4, pin_memory=True, drop_last=True)
-    try:
-        images = next(iter(data_loader))
-        save_images_grid(images, filename=f"{args.exp_path}/gp_images.png")
-    except StopIteration:
-            pass
-    
-    netG,optG,schedulerG,scalerG,netD,optD,scalerD,schedulerD = get_models(args, device)
-    
     parent_dir = "./saved_info/dd_gan/{}".format(args.dataset)
     exp_path = os.path.join(parent_dir,args.exp)
     
@@ -346,6 +335,15 @@ def train(args):
         os.makedirs(exp_path)
         copy_source(__file__, exp_path)
         shutil.copytree('score_sde/models', os.path.join(exp_path, 'score_sde/models'))
+    dataset = MSSliceDataset(args.data_paths, crop_size=args.image_size, crops_per_image=args.crops_per_image, scale_factor=args.scale_factor, return_range='-11', deterministic=True, seed=args.seed)
+    data_loader = torch.utils.data.DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=4, pin_memory=True, drop_last=True)
+    try:
+        images = next(iter(data_loader))
+        save_images_grid(images, filename=f"{exp_path}/gp_images.png")
+    except StopIteration:
+            pass
+    
+    netG,optG,schedulerG,scalerG,netD,optD,scalerD,schedulerD = get_models(args, device)
     
     coeff = Diffusion_Coefficients(args, device)
     pos_coeff = Posterior_Coefficients(args, device)
@@ -486,7 +484,7 @@ if __name__ == '__main__':
                             help='always up/down sampling with conv')
     parser.add_argument('--conditional', action='store_false', default=True,
                             help='noise conditional')
-    parser.add_argument('--fir', action='store_false', default=False,
+    parser.add_argument('--fir', action='store_false', default=True,
                             help='FIR')
     parser.add_argument('--fir_kernel', default=[1, 3, 3, 1],
                             help='FIR kernel')
@@ -516,13 +514,13 @@ if __name__ == '__main__':
         'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
         'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
     })
-    parser.add_argument('--crops_per_image', type=int, default=10, help='number of crops per image extracted from each image in the dataset')
+    parser.add_argument('--crops_per_image', type=int, default=256, help='number of crops per image extracted from each image in the dataset')
     parser.add_argument('--nz', type=int, default=100)
     parser.add_argument('--num_timesteps', type=int, default=2)
 
     parser.add_argument('--z_emb_dim', type=int, default=128)
     parser.add_argument('--t_emb_dim', type=int, default=256)
-    parser.add_argument('--batch_size', type=int, default=128, help='input batch size')
+    parser.add_argument('--batch_size', type=int, default=64, help='input batch size')
     parser.add_argument('--generated_images', type=int, default=2, help='number of generated images per epoch')
     parser.add_argument('--num_epoch', type=int, default=1200)
     parser.add_argument('--ngf', type=int, default=64)
