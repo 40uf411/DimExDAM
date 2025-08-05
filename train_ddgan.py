@@ -400,8 +400,17 @@ def train(args):
                 indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
                 cur_x, labels = extract_plane_slices(x_3d, 'x', args.batch_size, indices)
                 prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.batch_size, indices)
-                output = netD(cur_x.detach(), t, labels, prev_x.detach()).view(-1)
-                errD_fake = errD_fake + F.softplus(output).mean() /args.num_timesteps
+                output_x = netD(cur_x.detach(), t, labels, prev_x.detach()).view(-1)
+                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
+                cur_y, labels = extract_plane_slices(x_3d, 'y', args.batch_size, indices)
+                prev_y, _ = extract_plane_slices(x_3d_prev, 'y', args.batch_size, indices)
+                output_y = netD(cur_y.detach(), t, labels, prev_y.detach()).view(-1)
+                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
+                cur_z, labels = extract_plane_slices(x_3d, 'z', args.batch_size, indices)
+                prev_z, _ = extract_plane_slices(x_3d_prev, 'z', args.batch_size, indices)
+                output_z = netD(cur_z.detach(), t, labels, prev_z.detach()).view(-1)
+                output = (output_x + output_y + output_z) / 3
+                errD_fake = errD_fake + F.softplus(output).mean() / args.num_timesteps
             errD_fake.backward()
             optD.step()
             # Gen
@@ -418,7 +427,16 @@ def train(args):
                 indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
                 cur_x, labels = extract_plane_slices(x_3d, 'x', args.batch_size, indices)
                 prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.batch_size, indices)
-                output = netD(cur_x, t, labels, prev_x.detach()).view(-1)
+                output_x = netD(cur_x, t, labels, prev_x.detach()).view(-1)
+                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
+                cur_y, labels = extract_plane_slices(x_3d, 'y', args.batch_size, indices)
+                prev_y, _ = extract_plane_slices(x_3d_prev, 'y', args.batch_size, indices)
+                output_y = netD(cur_y, t, labels, prev_y.detach()).view(-1)
+                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
+                cur_z, labels = extract_plane_slices(x_3d, 'z', args.batch_size, indices)
+                prev_z, _ = extract_plane_slices(x_3d_prev, 'z', args.batch_size, indices)
+                output_z = netD(cur_z, t, labels, prev_z.detach()).view(-1)
+                output = (output_x + output_y + output_z) / 3
                 errG = errG + F.softplus(-output).mean() / args.num_timesteps
             errG.backward()
             optG.step()
