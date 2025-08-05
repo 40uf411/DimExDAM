@@ -500,7 +500,7 @@ if __name__ == '__main__':
                         help='progressive type for input')
     parser.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'],
                         help='progressive combine method.')
-    
+    parser.add_argument('--use_checkpoint', action='store_true', default=False, help='use checkpointing to save memory')
     parser.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'],
                         help='type of time embedding')
     parser.add_argument('--fourier_scale', type=float, default=16.,
