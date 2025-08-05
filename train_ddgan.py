@@ -71,7 +71,6 @@ def extract(input, t, shape):
     out = torch.gather(input, 0, t)
     reshape = [shape[0]] + [1] * (len(shape) - 1)
     out = out.reshape(*reshape)
-
     return out
 
 def get_time_schedule(args, device):
@@ -396,7 +395,7 @@ def train(args):
             for t_idx in reversed(range(0, args.num_timesteps)):
                 t_gen = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
                 x_0_predict = netG(x_3d_prev.detach(), t_gen, latent_z)
-                x_3d = sample_posterior(pos_coeff, x_0_predict, x_tp1, t_gen)
+                x_3d = sample_posterior(pos_coeff, x_0_predict, x_3d_prev, t_gen)
                 t = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
                 indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
                 cur_x, labels = extract_plane_slices(x_3d, 'x', args.batch_size, indices)
@@ -414,7 +413,7 @@ def train(args):
             for t_idx in reversed(range(0, args.num_timesteps)):
                 t_gen = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
                 x_0_predict = netG(x_3d_prev.detach(), t_gen, latent_z)
-                x_3d = sample_posterior(pos_coeff, x_0_predict, x_tp1, t_gen)
+                x_3d = sample_posterior(pos_coeff, x_0_predict, x_3d_prev, t_gen)
                 t = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
                 indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
                 cur_x, labels = extract_plane_slices(x_3d, 'x', args.batch_size, indices)
