@@ -412,7 +412,7 @@ def train(args):
             errG = torch.tensor(0.0, device=device)
             for t_idx in reversed(range(0, args.num_timesteps)):
                 t_gen = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
-                x_0_predict = netG(x_3d_prev.detach(), t_gen, latent_z)
+                x_0_predict = netG(x_3d_prev, t_gen, latent_z)
                 x_3d = sample_posterior(pos_coeff, x_0_predict, x_3d_prev, t_gen)
                 t = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
                 indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
