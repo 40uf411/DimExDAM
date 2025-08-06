@@ -370,7 +370,6 @@ def train(args):
         for iteration, (x, y) in enumerate(data_loader):
             for p in netD.parameters():  
                 p.requires_grad = True
-            netD.zero_grad()
             optD.zero_grad()
             # Disc: real
             real_data = x.to(device, non_blocking=True)
@@ -381,7 +380,7 @@ def train(args):
             D_real = netD(x_t, t, labels, x_tp1.detach()).view(-1)
             errD_real = F.softplus(-D_real)
             errD_real = errD_real.mean()
-            errD_real.backward(retain_graph=True)
+            errD_real.backward()
             if args.lazy_reg is None or global_step % args.lazy_reg == 0:
                 grad_real = torch.autograd.grad(outputs=D_real.sum(), inputs=x_t, create_graph=True)[0]
                 grad_penalty = (grad_real.view(grad_real.size(0), -1).norm(2, dim=1) ** 2).mean()
@@ -394,7 +393,8 @@ def train(args):
             errD_fake = torch.tensor(0.0, device=device)
             for t_idx in reversed(range(0, args.num_timesteps)):
                 t_gen = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
-                x_0_predict = netG(x_3d_prev.detach(), t_gen, latent_z)
+                with torch.no_grad():
+                    x_0_predict = netG(x_3d_prev, t_gen, latent_z)
                 x_3d = sample_posterior(pos_coeff, x_0_predict, x_3d_prev, t_gen)
                 t = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
                 indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
@@ -411,13 +411,16 @@ def train(args):
                 output_z = netD(cur_z.detach(), t, labels, prev_z.detach()).view(-1)
                 output = (output_x + output_y + output_z) / 3
                 errD_fake = errD_fake + F.softplus(output).mean() / args.num_timesteps
+                x_3d_prev = x_3d.clone()
             errD_fake.backward()
             optD.step()
             # Gen
             for p in netD.parameters():
                 p.requires_grad = False
-            netG.zero_grad()
             optG.zero_grad()
+            latent_z = torch.randn(args.generated_images, args.nz, device=device)
+            x_3d = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
+            x_3d_prev = x_3d.clone()
             errG = torch.tensor(0.0, device=device)
             for t_idx in reversed(range(0, args.num_timesteps)):
                 t_gen = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
@@ -438,6 +441,7 @@ def train(args):
                 output_z = netD(cur_z, t, labels, prev_z.detach()).view(-1)
                 output = (output_x + output_y + output_z) / 3
                 errG = errG + F.softplus(-output).mean() / args.num_timesteps
+                x_3d_prev = x_3d.clone()
             errG.backward()
             optG.step()
             global_step += 1
