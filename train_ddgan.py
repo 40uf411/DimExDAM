@@ -380,7 +380,7 @@ def train(args):
             D_real = netD(x_t, t, labels, x_tp1.detach()).view(-1)
             errD_real = F.softplus(-D_real)
             errD_real = errD_real.mean()
-            errD_real.backward()
+            errD_real.backward(retain_graph=True)
             if args.lazy_reg is None or global_step % args.lazy_reg == 0:
                 grad_real = torch.autograd.grad(outputs=D_real.sum(), inputs=x_t, create_graph=True)[0]
                 grad_penalty = (grad_real.view(grad_real.size(0), -1).norm(2, dim=1) ** 2).mean()
