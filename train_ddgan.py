@@ -411,8 +411,8 @@ def train(args):
                 output_z = netD(cur_z.detach(), t, labels, prev_z.detach()).view(-1)
                 output = (output_x + output_y + output_z) / 3
                 errD_fake = errD_fake + F.softplus(output).mean() / args.num_timesteps
+                errD_fake.backward()
                 x_3d_prev = x_3d.clone()
-            errD_fake.backward()
             optD.step()
             # Gen
             for p in netD.parameters():
@@ -441,8 +441,8 @@ def train(args):
                 output_z = netD(cur_z, t, labels, prev_z.detach()).view(-1)
                 output = (output_x + output_y + output_z) / 3
                 errG = errG + F.softplus(-output).mean() / args.num_timesteps
+                errG.backward()
                 x_3d_prev = x_3d.clone()
-            errG.backward()
             torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=1.0)
             optG.step()
             global_step += 1
