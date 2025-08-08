@@ -35,430 +35,715 @@ except ImportError:
     print("Comet ML not installed. Please install with: pip install comet_ml")
     raise
 
-# Now import everything else
-import argparse
+
+import math
+import random
 import numpy as np
+from contextlib import nullcontext
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import torch.optim as optim
-import torch.distributed as dist
-from torch.multiprocessing import Process
-from torch.amp import autocast # type: ignore
+from torch.utils.data import DataLoader
+from torch.amp import autocast
 from torch.amp.grad_scaler import GradScaler
+from tqdm.auto import tqdm
 import torchvision
 
-from datasets_prep.ms_dataset import MSSliceDataset
-import shutil
-
+# -------------------------------
+# Project imports (expected available)
+# -------------------------------
+from datasets_prep.ms_dataset import SliceDataset
 from score_sde.models.discriminator import Discriminator_small, Discriminator_large
 from score_sde.models.ncsnpp_generator_adagn import NCSNpp
-from score_sde.models.utils import extract_plane_slices, create_random_3d_noise
+from score_sde.models.utils import (
+    extract_plane_slices_controlled,
+    create_balanced_slice_indices,
+    create_random_3d_noise,
+)
 
-def copy_source(file, output_dir):
-    shutil.copyfile(file, os.path.join(output_dir, os.path.basename(file)))
+# -------------------------------
+# Comet helpers (assumed available in env)
+# -------------------------------
+import comet_ml
 
-# Diffusion coefficients 
-def var_func_vp(t, beta_min, beta_max):
+# ===============================================================
+# Helpers (rewritten 2025)
+# ===============================================================
+
+def _var_func_vp(t: torch.Tensor, beta_min: float, beta_max: float) -> torch.Tensor:
+    t = t.to(dtype=torch.float32)
     log_mean_coeff = -0.25 * t ** 2 * (beta_max - beta_min) - 0.5 * t * beta_min
-    var = 1. - torch.exp(2. * log_mean_coeff)
-    return var
+    var = 1.0 - torch.exp(2.0 * log_mean_coeff)
+    return var.clamp(0.0, 1.0)
 
-def var_func_geometric(t, beta_min, beta_max):
-    return beta_min * ((beta_max / beta_min) ** t)
 
-def extract(input, t, shape):
-    out = torch.gather(input, 0, t)
-    reshape = [shape[0]] + [1] * (len(shape) - 1)
-    out = out.reshape(*reshape)
-    return out
+def _var_func_geometric(t: torch.Tensor, beta_min: float, beta_max: float) -> torch.Tensor:
+    t = t.to(dtype=torch.float32)
+    return (beta_min * ((beta_max / beta_min) ** t)).clamp_min(1e-12)
 
-def get_time_schedule(args, device):
-    n_timestep = args.num_timesteps
+
+def _alpha_bar_cosine(t: torch.Tensor, s: float = 0.008) -> torch.Tensor:
+    t = t.to(dtype=torch.float32)
+    f = torch.cos((t + s) / (1 + s) * math.pi * 0.5) ** 2
+    return (f / f[0]).clamp_min(1e-12)
+
+
+def get_sigma_schedule(args, device: torch.device):
+    """Return (sigmas, a_s, betas) as float32 tensors on device.
+    schedule: 'vp' | 'geometric' | 'cosine'
+    All are length T+1 (sentinel at index 0) so t and t+1 are safe.
+    """
+    T = int(args.num_timesteps)
+    beta_min = float(args.beta_min)
+    beta_max = float(args.beta_max)
+    schedule = getattr(args, 'schedule', 'vp')
+
     eps_small = 1e-3
-    t = np.arange(0, n_timestep + 1, dtype=np.float64)
-    t = t / n_timestep
-    t = torch.from_numpy(t) * (1. - eps_small)  + eps_small
-    return t.to(device)
+    t = torch.linspace(0, 1, T + 1, device=device, dtype=torch.float32)
+    t = t * (1.0 - eps_small) + eps_small
 
-def get_sigma_schedule(args, device):
-    n_timestep = args.num_timesteps
-    beta_min = args.beta_min
-    beta_max = args.beta_max
-    eps_small = 1e-3
-   
-    t = np.arange(0, n_timestep + 1, dtype=np.float64)
-    t = t / n_timestep
-    t = torch.from_numpy(t) * (1. - eps_small) + eps_small
-    
-    if args.use_geometric:
-        var = var_func_geometric(t, beta_min, beta_max)
-    else:
-        var = var_func_vp(t, beta_min, beta_max)
-    alpha_bars = 1.0 - var
-    betas = 1 - alpha_bars[1:] / alpha_bars[:-1]
-    
-    first = torch.tensor(1e-8)
-    betas = torch.cat((first[None], betas)).to(device)
-    betas = betas.type(torch.float32)
-    sigmas = betas**0.5
-    a_s = torch.sqrt(1-betas)
+    if schedule == 'geometric':
+        var = _var_func_geometric(t, beta_min, beta_max)
+        alpha_bar = (1.0 - var).clamp_min(1e-12)
+    elif schedule == 'cosine':
+        alpha_bar = _alpha_bar_cosine(t)
+    else:  # 'vp'
+        var = _var_func_vp(t, beta_min, beta_max)
+        alpha_bar = (1.0 - var).clamp_min(1e-12)
+
+    betas = 1.0 - (alpha_bar[1:] / alpha_bar[:-1]).clamp_min(1e-12)
+    first = torch.tensor([1e-8], device=device, dtype=torch.float32)
+    betas = torch.cat([first, betas], dim=0).to(torch.float32).clamp(min=1e-8, max=0.999)
+
+    sigmas = torch.sqrt(betas)
+    a_s = torch.sqrt(1.0 - betas)
     return sigmas, a_s, betas
 
-class Diffusion_Coefficients():
-    def __init__(self, args, device):
-                
-        self.sigmas, self.a_s, _ = get_sigma_schedule(args, device=device)
-        self.a_s_cum = np.cumprod(self.a_s.cpu())
-        self.sigmas_cum = np.sqrt(1 - self.a_s_cum ** 2)
-        self.a_s_prev = self.a_s.clone()
-        self.a_s_prev[-1] = 1
-        
-        self.a_s_cum = self.a_s_cum.to(device)
-        self.sigmas_cum = self.sigmas_cum.to(device)
-        self.a_s_prev = self.a_s_prev.to(device)
 
-def q_sample(coeff, x_start, t, *, noise=None):
-    """
-    Diffuse the data (t == 0 means diffused for t step)
-    """
+def expand_t(coeff_1d: torch.Tensor, t: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
+    assert t.dim() == 1 and coeff_1d.dim() == 1
+    vals = coeff_1d.index_select(0, t.to(coeff_1d.device))  # [B]
+    view_shape = [vals.shape[0]] + [1] * (like.dim() - 1)
+    return vals.view(*view_shape).to(dtype=like.dtype, device=like.device)
+
+
+class DiffusionCoefficients(nn.Module):
+    def __init__(self, args, device: torch.device):
+        super().__init__()
+        with torch.no_grad():
+            sigmas, a_s, betas = get_sigma_schedule(args, device)
+            self.register_buffer('sigmas', sigmas)
+            self.register_buffer('a_s', a_s)
+            self.register_buffer('betas', betas)
+            a_s_cum = torch.cumprod(self.a_s, dim=0)
+            self.register_buffer('a_s_cum', a_s_cum)
+            sigmas_cum = torch.sqrt((1.0 - a_s_cum**2).clamp_min(1e-12))
+            self.register_buffer('sigmas_cum', sigmas_cum)
+            a_s_prev = self.a_s.clone(); a_s_prev[-1] = 1.0
+            self.register_buffer('a_s_prev', a_s_prev)
+
+
+class PosteriorCoefficients(nn.Module):
+    def __init__(self, args, device: torch.device):
+        super().__init__()
+        with torch.no_grad():
+            _, _, betas_full = get_sigma_schedule(args, device)
+            betas = betas_full.to(torch.float32)[1:]
+            alphas = (1.0 - betas).clamp_min(1e-12)
+            alphas_cum = torch.cumprod(alphas, dim=0)
+            alphas_cum_prev = torch.cat([torch.tensor([1.0], device=device), alphas_cum[:-1]], dim=0)
+
+            posterior_variance = betas * (1.0 - alphas_cum_prev) / (1.0 - alphas_cum)
+            posterior_log_variance_clipped = torch.log(posterior_variance.clamp_min(1e-20))
+            sqrt_alphas_cum = torch.sqrt(alphas_cum)
+            sqrt_recip_alphas_cum = torch.rsqrt(alphas_cum)
+            sqrt_recipm1_alphas_cum = torch.sqrt((1.0 / alphas_cum) - 1.0)
+
+            pmc1 = betas * torch.sqrt(alphas_cum_prev) / (1.0 - alphas_cum)
+            pmc2 = (1.0 - alphas_cum_prev) * torch.sqrt(alphas) / (1.0 - alphas_cum)
+
+            self.register_buffer('betas', betas)
+            self.register_buffer('alphas', alphas)
+            self.register_buffer('alphas_cumprod', alphas_cum)
+            self.register_buffer('alphas_cumprod_prev', alphas_cum_prev)
+            self.register_buffer('posterior_variance', posterior_variance)
+            self.register_buffer('posterior_log_variance_clipped', posterior_log_variance_clipped)
+            self.register_buffer('sqrt_alphas_cumprod', sqrt_alphas_cum)
+            self.register_buffer('sqrt_recip_alphas_cumprod', sqrt_recip_alphas_cum)
+            self.register_buffer('sqrt_recipm1_alphas_cumprod', sqrt_recipm1_alphas_cum)
+            self.register_buffer('posterior_mean_coef1', pmc1)
+            self.register_buffer('posterior_mean_coef2', pmc2)
+
+
+def q_sample(coeff: DiffusionCoefficients, x0: torch.Tensor, t: torch.Tensor, noise: torch.Tensor | None = None) -> torch.Tensor:
     if noise is None:
-        noise = torch.randn_like(x_start)
-    x_t = extract(coeff.a_s_cum, t, x_start.shape) * x_start + \
-          extract(coeff.sigmas_cum, t, x_start.shape) * noise
-    return x_t
+        noise = torch.randn_like(x0)
+    a_bar = expand_t(coeff.a_s_cum, t, x0)
+    s_bar = expand_t(coeff.sigmas_cum, t, x0)
+    return a_bar * x0 + s_bar * noise
 
-def q_sample_pairs(coeff, x_start, t):
-    """
-    Generate a pair of disturbed images for training
-    :param x_start: x_0
-    :param t: time step t
-    :return: x_t, x_{t+1}
-    """
-    noise = torch.randn_like(x_start)
-    x_t = q_sample(coeff, x_start, t)
-    x_t_plus_one = extract(coeff.a_s, t+1, x_start.shape) * x_t + \
-                   extract(coeff.sigmas, t+1, x_start.shape) * noise
-    return x_t, x_t_plus_one
 
-# posterior sampling
-class Posterior_Coefficients():
-    def __init__(self, args, device):
-        
-        _, _, self.betas = get_sigma_schedule(args, device=device)
-        
-        #we don't need the zeros
-        self.betas = self.betas.type(torch.float32)[1:]
-        
-        self.alphas = 1 - self.betas
-        self.alphas_cumprod = torch.cumprod(self.alphas, 0)
-        self.alphas_cumprod_prev = torch.cat(
-                                    (torch.tensor([1.], dtype=torch.float32,device=device), self.alphas_cumprod[:-1]), 0
-                                        )               
-        self.posterior_variance = self.betas * (1 - self.alphas_cumprod_prev) / (1 - self.alphas_cumprod)
-        
-        self.sqrt_alphas_cumprod = torch.sqrt(self.alphas_cumprod)
-        self.sqrt_recip_alphas_cumprod = torch.rsqrt(self.alphas_cumprod)
-        self.sqrt_recipm1_alphas_cumprod = torch.sqrt(1 / self.alphas_cumprod - 1)
-        
-        self.posterior_mean_coef1 = (self.betas * torch.sqrt(self.alphas_cumprod_prev) / (1 - self.alphas_cumprod))
-        self.posterior_mean_coef2 = ((1 - self.alphas_cumprod_prev) * torch.sqrt(self.alphas) / (1 - self.alphas_cumprod))
-        
-        self.posterior_log_variance_clipped = torch.log(self.posterior_variance.clamp(min=1e-20))
+def q_sample_pairs(coeff: DiffusionCoefficients, x0: torch.Tensor, t: torch.Tensor):
+    eps_t = torch.randn_like(x0)
+    x_t = q_sample(coeff, x0, t, noise=eps_t)
+    eps_tp1 = torch.randn_like(x0)
+    a = expand_t(coeff.a_s, t + 1, x_t)
+    s = expand_t(coeff.sigmas, t + 1, x_t)
+    x_tp1 = a * x_t + s * eps_tp1
+    return x_t, x_tp1
 
-def sample_posterior(coefficients, x_0, x_t, t):
-    def q_posterior(x_0, x_t, t):
-        mean = (
-            extract(coefficients.posterior_mean_coef1, t, x_t.shape) * x_0
-            + extract(coefficients.posterior_mean_coef2, t, x_t.shape) * x_t
-        )
-        var = extract(coefficients.posterior_variance, t, x_t.shape)
-        log_var_clipped = extract(
-            coefficients.posterior_log_variance_clipped, t, x_t.shape)
-        return mean, var, log_var_clipped
 
-    def p_sample(x_0, x_t, t):
-        mean, _, log_var = q_posterior(x_0, x_t, t)
-        noise = torch.randn_like(x_t)
-        nonzero_mask = (1 - (t == 0).type(torch.float32))
-        if len(nonzero_mask.shape) == 1:
-            nonzero_mask = nonzero_mask[:, None, None, None, None]
-        else:
-            nonzero_mask = nonzero_mask[:, None, None, None]  # For 2D
-        return mean + nonzero_mask * torch.exp(0.5 * log_var) * noise
-    sample_x_pos = p_sample(x_0, x_t, t)
-    return sample_x_pos
+def sample_posterior(coeff: PosteriorCoefficients, x0: torch.Tensor, x_t: torch.Tensor, t: torch.Tensor, deterministic: bool = False) -> torch.Tensor:
+    mean = expand_t(coeff.posterior_mean_coef1, t, x_t) * x0 + \
+           expand_t(coeff.posterior_mean_coef2, t, x_t) * x_t
+    if deterministic:
+        return mean
+    noise = torch.randn_like(x_t)
+    nz = (t != 0).to(x_t.dtype).view(-1, *([1] * (x_t.dim() - 1)))
+    std = torch.exp(0.5 * expand_t(coeff.posterior_log_variance_clipped, t, x_t))
+    return mean + nz * std * noise
 
-def sample_from_model_3d(coefficients, generator, n_time, x_init, opt):
+
+def sample_from_model_3d(coeff: PosteriorCoefficients, generator: nn.Module, n_time: int, x_init: torch.Tensor, nz: int, t_stride: int = 1, reuse_z: bool = True, amp_enabled: bool = True) -> torch.Tensor:
     x = x_init
-    with torch.no_grad():
-        for i in reversed(range(n_time)):
-            t = torch.full((x.size(0),), i, dtype=torch.int64).to(x.device)
-            t_time = t
-            latent_z = torch.randn(x.size(0), opt.nz, device=x.device)
-            x_0 = generator(x, t_time, latent_z)
-            x_new = sample_posterior(coefficients, x_0, x, t)
-            x = x_new.detach()
-    return x
-
-def sample_from_model(coefficients, generator, n_time, x_init, T, opt):
-    x = x_init
-    with torch.no_grad():
-        for i in reversed(range(n_time)):
-            t = torch.full((x.size(0),), i, dtype=torch.int64).to(x.device)
-          
-            t_time = t
-            latent_z = torch.randn(x.size(0), opt.nz, device=x.device)
-            x_0 = generator(x, t_time, latent_z)
-            x_new = sample_posterior(coefficients, x_0, x, t)
-            x = x_new.detach()
-        
-    return x
+    device = x.device
+    autocast_ctx = autocast(device_type='cuda', dtype=torch.float16, enabled=amp_enabled and device.type == 'cuda')
+    with torch.no_grad(), autocast_ctx:
+        if reuse_z:
+            z = torch.randn(x.size(0), nz, device=device)
+        for i in range(n_time - 1, -1, -t_stride):
+            t = torch.full((x.size(0),), i, dtype=torch.int64, device=device)
+            if not reuse_z:
+                z = torch.randn(x.size(0), nz, device=device)
+            x0 = generator(x, t, z)
+            x = sample_posterior(coeff, x0, x, t)
+    return x.detach()
 
 
-def get_models(args, device):
+def _maybe_sn(module: nn.Module, use_sn: bool) -> nn.Module:
+    if not use_sn:
+        return module
+    for name, layer in module.named_modules():
+        if isinstance(layer, (nn.Conv2d, nn.Linear)):
+            try:
+                setattr(module, name.split('.')[-1], nn.utils.spectral_norm(layer))
+            except Exception:
+                pass
+    return module
+
+
+def get_models(args, device: torch.device):
+    import torch.optim as optim
+
     netG = NCSNpp(args).to(device)
-    optG = optim.Adam(netG.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2))
-    scalerG = GradScaler()
+    use_sn_D = bool(getattr(args, 'use_sn_D', False))
+    act = nn.LeakyReLU(0.2)
     if args.image_size < 64:
-        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=nn.LeakyReLU(0.2)).to(device)
+        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
     else:
-        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=nn.LeakyReLU(0.2)).to(device)
-    optD = optim.Adam(netD.parameters(), lr=args.lr_d, betas=(args.beta1, args.beta2))
+        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
+    netD = _maybe_sn(netD.to(device), use_sn_D)
+
+    optG = optim.Adam(netG.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_g', 0.0))
+    optD = optim.Adam(netD.parameters(), lr=args.lr_d, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_d', 0.0))
+
+    scalerG = GradScaler()
     scalerD = GradScaler()
+
     schedulerG = torch.optim.lr_scheduler.CosineAnnealingLR(optG, args.num_epoch, eta_min=1e-5)
     schedulerD = torch.optim.lr_scheduler.CosineAnnealingLR(optD, args.num_epoch, eta_min=1e-5)
 
-    return netG,optG,schedulerG,scalerG,netD,optD,scalerD,schedulerD
+    warmup_steps = int(getattr(args, 'warmup_steps', 0))
+    if warmup_steps > 0:
+        def _warm(step):
+            return min(1.0, (step + 1) / warmup_steps)
+        schedulerG = torch.optim.lr_scheduler.SequentialLR(
+            optG, [torch.optim.lr_scheduler.LambdaLR(optG, _warm), schedulerG], milestones=[warmup_steps]
+        )
+        schedulerD = torch.optim.lr_scheduler.SequentialLR(
+            optD, [torch.optim.lr_scheduler.LambdaLR(optD, _warm), schedulerD], milestones=[warmup_steps]
+        )
 
-def save_images_grid(images, filename="tmp.png"):
-    if isinstance(images, torch.Tensor):
-        imgs = images
-    else:
-        imgs = torch.tensor(images)
-    if imgs.dim() == 3:
-        imgs = imgs.unsqueeze(1)
-    grid = torchvision.utils.make_grid(imgs, nrow=8, normalize=True, scale_each=True)
-    os.makedirs(os.path.dirname(filename) or ".", exist_ok=True)
+    return netG, optG, schedulerG, scalerG, netD, optD, scalerD, schedulerD
+
+
+def save_images_grid(images, filename: str = "tmp.png", nrow: int = 8):
+    images = images.detach().cpu()
+    if images.dim() == 3:
+        images = images.unsqueeze(1)
+    grid = torchvision.utils.make_grid(images, nrow=nrow, normalize=True)
+    os.makedirs(os.path.dirname(filename) or '.', exist_ok=True)
     torchvision.utils.save_image(grid, filename)
 
-# comet logging functions
 
-def get_model_grad_stats(model):
-    total2 = 0.0
-    count = 0
+def get_model_grad_stats(model: nn.Module):
+    total_sq = 0.0
     per_layer = {}
     for name, p in model.named_parameters():
         if p.grad is None:
             continue
-        # L2-norm of this param
-        norm = p.grad.data.norm(2).item()
-        total2 += norm**2
-        count += 1
-        if name.endswith(".weight") or name.endswith(".bias"):
-            layer = name.rsplit(".", 2)[-2]
-            per_layer.setdefault(layer, []).append(norm)
-    import math
-    avg_norm = math.sqrt(total2) / max(1, count)
-    layer_norms = {L: sum(vals)/len(vals) for L, vals in per_layer.items()}
-    return avg_norm, layer_norms
+        g = p.grad.detach()
+        gn = g.norm(2).item()
+        total_sq += gn * gn
+        parts = name.split('.')
+        key = '.'.join(parts[:-1]) if len(parts) > 1 else parts[0]
+        per_layer.setdefault(key, []).append(gn)
+    global_l2 = math.sqrt(total_sq)
+    layer_norms = {k: sum(v) / max(1, len(v)) for k, v in per_layer.items()}
+    return global_l2, layer_norms
 
-def log_comet_metrics(experiment, metrics, step):
-    """Log metrics to Comet.ml"""
+
+def log_comet_metrics(experiment, metrics: dict, step: int):
     if experiment:
-        for key, value in metrics.items():
-            experiment.log_metric(key, value, step=step)
+        for k, v in metrics.items():
+            experiment.log_metric(k, v, step=step)
 
-def log_comet_gradients(experiment, models, step):
-    """Log gradients to Comet.ml"""
+
+def log_comet_gradients(experiment, models: dict, step: int):
     if experiment:
         for name, model in models.items():
-            g_grad_norm, g_layer_grads = get_model_grad_stats(model)
-            experiment.log_metric(f"{name}_grad_norm_epoch", g_grad_norm, step=step)
-            for layer, norm in g_layer_grads.items():
-                experiment.log_metric(f"{name}_layer_{layer}_grad_epoch", norm, step=step)
+            g_l2, layer = get_model_grad_stats(model)
+            experiment.log_metric(f"{name}_grad_l2_step", g_l2, step=step)
+            for layer_name, norm in list(layer.items())[:16]:
+                experiment.log_metric(f"{name}/{layer_name}_grad_mean_step", norm, step=step)
 
-def log_comet_models(experiment, netG, exp_path, epoch):
-    """Log model parameters to Comet.ml"""
-    torch.save(netG.state_dict(), os.path.join(exp_path, f'netG_{epoch}.pth'))
-    if experiment:
-        experiment.log_model(f"netG_epoch_{epoch}", os.path.join(exp_path, f'netG_{epoch}.pth'))
 
-def save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, epoch):
+def save_log_comet_grid_samples(args, experiment, device, exp_path: str, netG: nn.Module, pos_coeff: PosteriorCoefficients, epoch: int, S: int = 12):
     with torch.no_grad():
         x0 = create_random_3d_noise(
             args.generated_images, args.num_channels,
             args.image_size, args.image_size, args.image_size,
             device
         )
-        fake = sample_from_model_3d(pos_coeff, netG, args.num_timesteps, x0, args)
-        BS = args.generated_images
-        S = 25  # slices per axis in the grid
+        fake = sample_from_model_3d(pos_coeff, netG, args.num_timesteps, x0, args.nz, t_stride=1, reuse_z=True, amp_enabled=True)
+        BS = min(args.generated_images, 4)
+        S = int(S)
         for i in range(BS):
-            vol = fake[i]  # shape [C, D, H, W]
+            vol = fake[i]
             grids = {}
             for axis, dim in zip(("depth","height","width"), (1,2,3)):
-                idx = torch.linspace(0, vol.shape[dim]-1, S, device=device).long()
+                idx = torch.linspace(0, vol.shape[dim]-1, S, device=vol.device).long()
                 slices = []
                 for j in range(S):
-                    if dim == 1:  # depth axis - slice along D dimension
-                        slice_2d = vol[:, idx[j], :, :]  # [C, H, W]
-                    elif dim == 2:  # height axis - slice along H dimension  
-                        slice_2d = vol[:, :, idx[j], :]  # [C, D, W]
-                    else:  # width axis - slice along W dimension
-                        slice_2d = vol[:, :, :, idx[j]]  # [C, D, H]
-                    slices.append(slice_2d)
-                grids[axis] = torchvision.utils.make_grid(slices, nrow=5, normalize=True)
+                    if dim == 1:
+                        s2d = vol[:, idx[j], :, :]
+                    elif dim == 2:
+                        s2d = vol[:, :, idx[j], :]
+                    else:
+                        s2d = vol[:, :, :, idx[j]]
+                    slices.append(s2d)
+                grid = torchvision.utils.make_grid(slices, nrow=min(S, 6), normalize=True)
+                grids[axis] = grid
             for axis, grid in grids.items():
-                arr = grid.permute(1,2,0).cpu().numpy()
-                path = os.path.join(exp_path, f'gen_sample_{i}_epoch_{epoch}_{axis}.png')
+                path = f"{exp_path}/gen_sample_{i}_epoch_{epoch}_{axis}.png"
                 torchvision.utils.save_image(grid, path, normalize=True)
-                experiment.log_image(arr, name=f"{axis}_sample_{i}_epoch_{epoch}")
+                try:
+                    experiment.log_image(path, name=f"{axis}_sample_{i}_epoch_{epoch}")
+                except Exception:
+                    pass
 
-# train function
+# ===============================================================
+# Training
+# ===============================================================
+
 def train(args):
-    experiment = comet_ml.Experiment(project_name=os.environ.get("COMET_PROJECT"),workspace=os.environ.get("COMET_WORKSPACE"))
+    # Comet
+    experiment = comet_ml.Experiment(project_name=os.environ.get("COMET_PROJECT"),
+                                     workspace=os.environ.get("COMET_WORKSPACE"))
     experiment.log_parameters(vars(args))
     experiment.set_name(args.exp)
-    
-    torch.manual_seed(args.seed)
-    torch.cuda.manual_seed(args.seed)
-    torch.cuda.manual_seed_all(args.seed)
+
+    # Seeding
+    seed = int(getattr(args, 'seed', 42))
+    random.seed(seed); np.random.seed(seed)
+    torch.manual_seed(seed); torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = bool(getattr(args, 'deterministic', False))
+    torch.backends.cudnn.benchmark = not torch.backends.cudnn.deterministic
+
+    # DataLoader seeding
+    g_dl = torch.Generator(); g_dl.manual_seed(seed)
+    def _worker_init_fn(worker_id):
+        s = seed + worker_id
+        random.seed(s); np.random.seed(s); torch.manual_seed(s)
+
     device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
-    parent_dir = "./saved_info/dd_gan/{}".format(args.dataset)
-    exp_path = os.path.join(parent_dir,args.exp)
-    
-    if not os.path.exists(exp_path):
-        os.makedirs(exp_path)
-        copy_source(__file__, exp_path)
-        shutil.copytree('score_sde/models', os.path.join(exp_path, 'score_sde/models'))
-    dataset = MSSliceDataset(args.data_paths, crop_size=args.image_size, crops_per_image=args.crops_per_image, scale_factor=args.scale_factor, return_range='-11', deterministic=True, seed=args.seed)
-    data_loader = torch.utils.data.DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=4, pin_memory=True, drop_last=True)
+
+    # Paths
+    parent_dir = f"./saved_info/dd_gan/{args.dataset}"
+    exp_path = os.path.join(parent_dir, args.exp)
+    os.makedirs(exp_path, exist_ok=True)
+
+    # Datasets & loaders (batch per plane chosen to match fake slices per t)
+    slices_per_sample = max(1, getattr(args, 'num_slices_per_direction', 8))
+    slice_strategy = getattr(args, 'slice_sampling_strategy', 'stratified')
+    t_stride = max(1, getattr(args, 't_subsample', 1))
+    d_steps = max(1, getattr(args, 'd_steps', 1))
+    logit_clamp = getattr(args, 'logit_clamp', None)
+    g_unroll_k = int(getattr(args, 'g_unroll_k', 0))
+
+    real_batch_size_per_plane = int(getattr(args, 'generated_images', 2)) * slices_per_sample
+
+    x_dataset = SliceDataset(args.data_paths['x'], crop_size=args.image_size, crops_per_image=args.crops_per_image)
+    y_dataset = SliceDataset(args.data_paths['y'], crop_size=args.image_size, crops_per_image=args.crops_per_image)
+    z_dataset = SliceDataset(args.data_paths['z'], crop_size=args.image_size, crops_per_image=args.crops_per_image)
+
+    def make_loader(ds):
+        return DataLoader(
+            ds,
+            batch_size=real_batch_size_per_plane,
+            shuffle=True,
+            num_workers=4,
+            persistent_workers=True,
+            pin_memory=True,
+            drop_last=True,
+            worker_init_fn=_worker_init_fn,
+            generator=g_dl,
+        )
+
+    x_loader, y_loader, z_loader = make_loader(x_dataset), make_loader(y_dataset), make_loader(z_dataset)
+
+    # Previews
     try:
-        images, labels = next(iter(data_loader))
-        save_images_grid(images, filename=f"{exp_path}/gp_images.png")
+        for ld, tag in [(x_loader, 'x'), (y_loader, 'y'), (z_loader, 'z')]:
+            batch = next(iter(ld))
+            grid = torchvision.utils.make_grid(batch[:min(32, batch.size(0))], nrow=8, normalize=True)
+            path = os.path.join(exp_path, f"preview_{tag}.png")
+            torchvision.utils.save_image(grid, path)
+            experiment.log_image(path, name=f"real_preview_{tag}")
     except StopIteration:
-            pass
-    
-    netG,optG,schedulerG,scalerG,netD,optD,scalerD,schedulerD = get_models(args, device)
-    
-    coeff = Diffusion_Coefficients(args, device)
-    pos_coeff = Posterior_Coefficients(args, device)
-    T = get_time_schedule(args, device)
-    
-    if args.resume:
-        checkpoint_file = os.path.join(exp_path, 'content.pth')
-        checkpoint = torch.load(checkpoint_file, map_location=device)
-        init_epoch = checkpoint['epoch']
-        epoch = init_epoch
-        netG.load_state_dict(checkpoint['netG_dict'])
-        # load G
-        
-        optG.load_state_dict(checkpoint['optimizerG'])
-        schedulerG.load_state_dict(checkpoint['schedulerG'])
-        # load D
-        netD.load_state_dict(checkpoint['netD_dict'])
-        optD.load_state_dict(checkpoint['optimizerD'])
-        schedulerD.load_state_dict(checkpoint['schedulerD'])
-        global_step = checkpoint['global_step']
-        print("=> loaded checkpoint (epoch {})".format(checkpoint['epoch']))
+        pass
+
+    # Models
+    netG, optG, schedulerG, scalerG, netD, optD, scalerD, schedulerD = get_models(args, device)
+    coeff = DiffusionCoefficients(args, device)
+    pos_coeff = PosteriorCoefficients(args, device)
+
+    # EMA (optional)
+    use_ema = bool(getattr(args, 'use_ema', False))
+    ema_decay = float(getattr(args, 'ema_decay', 0.9999))
+    if use_ema:
+        import copy
+        netG_ema = copy.deepcopy(netG).eval()
+        for p in netG_ema.parameters():
+            p.requires_grad_(False)
+        @torch.no_grad()
+        def ema_update():
+            for p_ema, p in zip(netG_ema.parameters(), netG.parameters()):
+                p_ema.data.mul_(ema_decay).add_(p.data, alpha=1.0 - ema_decay)
     else:
-        global_step, epoch, init_epoch = 0, 0, 0
-    
-    for epoch in range(init_epoch, args.num_epoch+1):
-        print(f"Epoch {epoch}/{args.num_epoch}")
-        for iteration, (x, y) in enumerate(data_loader):
-            for p in netD.parameters():  
-                p.requires_grad = True
-            optD.zero_grad()
-            # Disc: real
-            real_data = x.to(device, non_blocking=True)
-            labels = y.to(device, non_blocking=True)
-            t = torch.randint(0, args.num_timesteps, (real_data.size(0),), device=device)
-            x_t, x_tp1 = q_sample_pairs(coeff, real_data, t)
-            x_t.requires_grad = True
-            D_real = netD(x_t, t, labels, x_tp1.detach()).view(-1)
-            errD_real = F.softplus(-D_real)
-            errD_real = errD_real.mean()
-            errD_real.backward(retain_graph=True)
-            if args.lazy_reg is None or global_step % args.lazy_reg == 0:
-                grad_real = torch.autograd.grad(outputs=D_real.sum(), inputs=x_t, create_graph=True)[0]
-                grad_penalty = (grad_real.view(grad_real.size(0), -1).norm(2, dim=1) ** 2).mean()
-                grad_penalty = args.r1_gamma / 2 * grad_penalty
-                grad_penalty.backward()
-            # Disc: fake
-            latent_z = torch.randn(args.generated_images, args.nz, device=device)
-            x_3d = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
-            x_3d_prev = x_3d.clone()
-            errD_fake = torch.tensor(0.0, device=device)
-            for t_idx in reversed(range(0, args.num_timesteps)):
-                t_gen = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
-                with torch.no_grad():
-                    x_0_predict = netG(x_3d_prev, t_gen, latent_z)
-                x_3d = sample_posterior(pos_coeff, x_0_predict, x_3d_prev, t_gen)
-                t = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
-                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
-                cur_x, labels = extract_plane_slices(x_3d, 'x', args.batch_size, indices)
-                prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.batch_size, indices)
-                output_x = netD(cur_x.detach(), t, labels, prev_x.detach()).view(-1)
-                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
-                cur_y, labels = extract_plane_slices(x_3d, 'y', args.batch_size, indices)
-                prev_y, _ = extract_plane_slices(x_3d_prev, 'y', args.batch_size, indices)
-                output_y = netD(cur_y.detach(), t, labels, prev_y.detach()).view(-1)
-                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
-                cur_z, labels = extract_plane_slices(x_3d, 'z', args.batch_size, indices)
-                prev_z, _ = extract_plane_slices(x_3d_prev, 'z', args.batch_size, indices)
-                output_z = netD(cur_z.detach(), t, labels, prev_z.detach()).view(-1)
-                output = (output_x + output_y + output_z) / 3
-                errD_fake = errD_fake + F.softplus(output).mean() / args.num_timesteps
-                x_3d_prev = x_3d.clone()
-            errD_fake.backward()
-            optD.step()
-            # Gen
-            for p in netD.parameters():
-                p.requires_grad = False
-            optG.zero_grad()
-            latent_z = torch.randn(args.generated_images, args.nz, device=device)
-            x_3d = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
-            x_3d_prev = x_3d.clone()
-            errG = torch.tensor(0.0, device=device)
-            for t_idx in reversed(range(0, args.num_timesteps)):
-                t_gen = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
-                x_0_predict = netG(x_3d_prev, t_gen, latent_z)
-                x_3d = sample_posterior(pos_coeff, x_0_predict, x_3d_prev, t_gen)
-                t = torch.full((args.batch_size,), t_idx, dtype=torch.int64, device=device)
-                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
-                cur_x, labels = extract_plane_slices(x_3d, 'x', args.batch_size, indices)
-                prev_x, _ = extract_plane_slices(x_3d_prev, 'x', args.batch_size, indices)
-                output_x = netD(cur_x, t, labels, prev_x.detach()).view(-1)
-                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
-                cur_y, labels = extract_plane_slices(x_3d, 'y', args.batch_size, indices)
-                prev_y, _ = extract_plane_slices(x_3d_prev, 'y', args.batch_size, indices)
-                output_y = netD(cur_y, t, labels, prev_y.detach()).view(-1)
-                indices = torch.randint(0, args.image_size, (args.batch_size,), device=device)
-                cur_z, labels = extract_plane_slices(x_3d, 'z', args.batch_size, indices)
-                prev_z, _ = extract_plane_slices(x_3d_prev, 'z', args.batch_size, indices)
-                output_z = netD(cur_z, t, labels, prev_z.detach()).view(-1)
-                output = (output_x + output_y + output_z) / 3
-                errG = errG + F.softplus(-output).mean() / args.num_timesteps
-                x_3d_prev = x_3d.clone()
-            errG.backward()
-            torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=1.0)
-            optG.step()
+        netG_ema = None
+        def ema_update():
+            return None
+
+    # Two-phase threshold (Otsu if None)
+    two_phase_threshold = getattr(args, 'two_phase_threshold', None)
+    if two_phase_threshold is None:
+        def _collect_pixels(loader, max_batches=4):
+            vals = []
+            it = iter(loader)
+            for _ in range(max_batches):
+                try:
+                    imgs = next(it)
+                except StopIteration:
+                    break
+                vals.append(imgs.flatten())
+            return torch.cat(vals, dim=0) if vals else torch.empty(0)
+        with torch.no_grad():
+            px = _collect_pixels(x_loader); py = _collect_pixels(y_loader); pz = _collect_pixels(z_loader)
+            pool = torch.cat([t for t in (px, py, pz) if t.numel() > 0], dim=0)
+            if pool.numel() == 0:
+                two_phase_threshold = 0.0
+            else:
+                nb = 256; hist = torch.histc(pool, bins=nb, min=-1.0, max=1.0)
+                p = hist / hist.sum().clamp_min(1e-8)
+                omega = torch.cumsum(p, dim=0)
+                mu = torch.cumsum(p * torch.arange(nb, dtype=p.dtype), dim=0)
+                mu_t = mu[-1]
+                sigma_b = (mu_t * omega - mu)**2 / (omega * (1 - omega)).clamp_min(1e-8)
+                idx = torch.argmax(sigma_b).item()
+                two_phase_threshold = ((idx + 0.5) / nb) * 2.0 - 1.0
+        experiment.log_metric("two_phase_threshold", float(two_phase_threshold), step=0)
+
+    # Real-time binary mask utilities
+    @torch.no_grad()
+    def _binary_mask(x):
+        return (x < two_phase_threshold).to(torch.float32)
+    @torch.no_grad()
+    def _porosity_2d(imgs):
+        b = _binary_mask(imgs).mean(dim=1); return b.mean(dim=(1,2))
+    @torch.no_grad()
+    def _porosity_3d(vols):
+        b = _binary_mask(vols).mean(dim=1); return b.mean(dim=(1,2,3))
+
+    # Persistent iters
+    def _iter_wrap(loader):
+        it = iter(loader)
+        while True:
+            try:
+                yield next(it)
+            except StopIteration:
+                it = iter(loader)
+                yield next(it)
+    x_iter, y_iter, z_iter = _iter_wrap(x_loader), _iter_wrap(y_loader), _iter_wrap(z_loader)
+
+    def _concat_and_shuffle(x_img, y_img, z_img, device):
+        bx, by, bz = x_img.size(0), y_img.size(0), z_img.size(0)
+        x_lab = torch.zeros(bx, dtype=torch.long, device=device)
+        y_lab = torch.ones(by, dtype=torch.long, device=device)
+        z_lab = torch.full((bz,), 2, dtype=torch.long, device=device)
+        imgs = torch.cat([x_img, y_img, z_img], dim=0).to(device, non_blocking=True)
+        labs = torch.cat([x_lab, y_lab, z_lab], dim=0)
+        perm = torch.randperm(imgs.size(0), device=device)
+        return imgs[perm], labs[perm]
+
+    def _maybe_aug_pair(a, b):
+        if not getattr(args, 'use_diffaug', False):
+            return a, b
+        if torch.rand(()) < 0.5: a = torch.flip(a, dims=[-1]); b = torch.flip(b, dims=[-1])
+        if torch.rand(()) < 0.5: a = torch.flip(a, dims=[-2]); b = torch.flip(b, dims=[-2])
+        if torch.rand(()) < 0.25: a = a.transpose(-1, -2).contiguous(); b = b.transpose(-1, -2).contiguous()
+        return a, b
+
+    def _microbatch_loop(curr, prev, labs, t_vec, mb, forward_fn):
+        N = curr.size(0); outs = []
+        for i in range(0, N, mb):
+            j = min(i + mb, N)
+            logits = forward_fn(curr[i:j], prev[i:j], labs[i:j], t_vec[i:j])
+            if logit_clamp is not None:
+                logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
+            outs.append(logits)
+        return torch.cat(outs, dim=0)
+
+    # Resume
+    global_step, init_epoch = 0, 0
+    if getattr(args, 'resume', False):
+        ckpt_file = os.path.join(exp_path, 'content.pth')
+        if os.path.exists(ckpt_file):
+            ckpt = torch.load(ckpt_file, map_location=device)
+            init_epoch = ckpt['epoch']
+            netG.load_state_dict(ckpt['netG_dict'])
+            optG.load_state_dict(ckpt['optimizerG'])
+            schedulerG.load_state_dict(ckpt['schedulerG'])
+            netD.load_state_dict(ckpt['netD_dict'])
+            optD.load_state_dict(ckpt['optimizerD'])
+            schedulerD.load_state_dict(ckpt['schedulerD'])
+            global_step = ckpt['global_step']
+            if bool(getattr(args, 'use_ema', False)) and 'netG_ema_dict' in ckpt:
+                netG_ema.load_state_dict(ckpt['netG_ema_dict'])
+            print(f"=> loaded checkpoint (epoch {ckpt['epoch']})")
+
+    # Training knobs
+    amp_enabled = (device.type == 'cuda')
+    r1_gamma = float(getattr(args, 'r1_gamma', 0.5))
+    lazy_reg = getattr(args, 'lazy_reg', None)
+    g_clip = float(getattr(args, 'g_clip', 1.0))
+    mb_slices = int(getattr(args, 'slices_microbatch', 2048))
+
+    # Outer loop
+    pbar_outer = range(init_epoch, args.num_epoch + 1)
+    if getattr(args, 'verbose', True):
+        pbar_outer = tqdm(pbar_outer, desc='Epochs', dynamic_ncols=True)
+
+    for epoch in pbar_outer:
+        iters_per_epoch = min(len(x_loader), len(y_loader), len(z_loader))
+        inner = range(iters_per_epoch)
+        if getattr(args, 'verbose', True):
+            inner = tqdm(inner, desc=f"Epoch {epoch}", leave=False, dynamic_ncols=True)
+
+        for _ in inner:
+            x_img = next(x_iter); y_img = next(y_iter); z_img = next(z_iter)
+            real_imgs, plane_labels = _concat_and_shuffle(x_img, y_img, z_img, device)
+
+            t_indices = list(range(args.num_timesteps - 1, -1, -t_stride))
+            num_t_subiters = len(t_indices)
+
+            real_logit_sum = torch.zeros(args.num_timesteps, device=device)
+            real_count = torch.zeros(args.num_timesteps, device=device)
+            fake_logit_sum = torch.zeros(args.num_timesteps, device=device)
+            fake_count = torch.zeros(args.num_timesteps, device=device)
+
+            # D updates
+            for _d in range(d_steps):
+                for p in netD.parameters(): p.requires_grad_(True)
+                optD.zero_grad(set_to_none=True)
+
+                autocast_ctx = autocast(device_type='cuda', dtype=torch.float16, enabled=amp_enabled) if amp_enabled else nullcontext()
+
+                # Real: same # sub-iters as fake, random t each
+                d_loss_real_accum = 0.0
+                x_t_for_r1 = x_tp1_for_r1 = t_for_r1 = labs_for_r1 = None
+                with autocast_ctx:
+                    for _k in range(num_t_subiters):
+                        t_real = torch.randint(0, args.num_timesteps, (real_imgs.size(0),), device=device, dtype=torch.int64)
+                        x_t, x_tp1 = q_sample_pairs(coeff, real_imgs, t_real)
+                        x_t.requires_grad_(True)
+                        def fwd(curr_mb, prev_mb, labs_mb, t_mb):
+                            return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
+                        logits = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
+                        if logit_clamp is not None:
+                            logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
+                        d_loss_real = F.softplus(-logits).mean()
+                        d_loss_real_accum = d_loss_real_accum + d_loss_real
+                        with torch.no_grad():
+                            for t_val in torch.unique(t_real):
+                                mask = (t_real == t_val); real_logit_sum[t_val] += logits[mask].mean(); real_count[t_val] += 1
+                        if x_t_for_r1 is None:
+                            x_t_for_r1 = x_t.detach(); x_tp1_for_r1 = x_tp1.detach(); t_for_r1 = t_real.detach(); labs_for_r1 = plane_labels.detach()
+
+                # Fake: sweep t and score
+                with autocast_ctx:
+                    latent_z = torch.randn(args.generated_images, args.nz, device=device)
+                    x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
+                    d_loss_fake_accum = 0.0
+                    for t_idx in t_indices:
+                        t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
+                        with torch.no_grad():
+                            x0_pred = netG(x_3d_prev, t_vec, latent_z)
+                            x_3d = sample_posterior(pos_coeff, x0_pred, x_3d_prev, t_vec)
+                        max_size = x_3d.shape[-1]
+                        idx_mat = create_balanced_slice_indices(args.generated_images, slices_per_sample, max_size, device=x_3d.device, strategy=slice_strategy)
+                        cur_x, lab_x = extract_plane_slices_controlled(x_3d, 'x', slice_indices_matrix=idx_mat)
+                        prev_x, _    = extract_plane_slices_controlled(x_3d_prev, 'x', slice_indices_matrix=idx_mat)
+                        cur_y, lab_y = extract_plane_slices_controlled(x_3d, 'y', slice_indices_matrix=idx_mat)
+                        prev_y, _    = extract_plane_slices_controlled(x_3d_prev, 'y', slice_indices_matrix=idx_mat)
+                        cur_z, lab_z = extract_plane_slices_controlled(x_3d, 'z', slice_indices_matrix=idx_mat)
+                        prev_z, _    = extract_plane_slices_controlled(x_3d_prev, 'z', slice_indices_matrix=idx_mat)
+                        cur_x, prev_x = _maybe_aug_pair(cur_x, prev_x)
+                        cur_y, prev_y = _maybe_aug_pair(cur_y, prev_y)
+                        cur_z, prev_z = _maybe_aug_pair(cur_z, prev_z)
+                        fake_curr = torch.cat([cur_x, cur_y, cur_z], dim=0)
+                        fake_prev = torch.cat([prev_x, prev_y, prev_z], dim=0)
+                        labs = torch.cat([lab_x, lab_y, lab_z], dim=0)
+                        perm = torch.randperm(fake_curr.size(0), device=device)
+                        fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]
+                        t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
+                        def fwd(curr_mb, prev_mb, labs_mb, t_mb):
+                            return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
+                        logits = _microbatch_loop(fake_curr.detach(), fake_prev.detach(), labs, t_full, mb_slices, fwd)
+                        if logit_clamp is not None:
+                            logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
+                        d_loss_fake = F.softplus(logits).mean()
+                        d_loss_fake_accum = d_loss_fake_accum + d_loss_fake
+                        with torch.no_grad():
+                            fake_logit_sum[t_idx] += logits.mean(); fake_count[t_idx] += 1
+                        x_3d_prev = x_3d.detach()
+                    d_loss_real_mean = d_loss_real_accum / max(1, len(t_indices))
+                    d_loss_fake_mean = d_loss_fake_accum / max(1, len(t_indices))
+
+                # Lazy R1
+                d_reg = torch.zeros((), device=device)
+                if (lazy_reg is None) or (global_step % lazy_reg == 0):
+                    x_t_reg = x_t_for_r1.to(torch.float32).requires_grad_(True)
+                    x_tp1_reg = x_tp1_for_r1.to(torch.float32)
+                    D_real_reg = netD(x_t_reg, t_for_r1, labs_for_r1, x_tp1_reg).sum()
+                    grad = torch.autograd.grad(D_real_reg, x_t_reg, create_graph=True)[0]
+                    d_reg = (grad.view(grad.size(0), -1).norm(2, dim=1) ** 2).mean() * (float(getattr(args, 'r1_gamma', 0.5)) / 2)
+
+                d_total = d_loss_real_mean + d_loss_fake_mean + d_reg
+                scalerD.scale(d_total).backward()
+                scalerD.step(optD); scalerD.update()
+
+            # G update (optional K-step unroll)
+            for p in netD.parameters(): p.requires_grad_(False)
+            optG.zero_grad(set_to_none=True)
+            autocast_ctx = autocast(device_type='cuda', dtype=torch.float16, enabled=amp_enabled) if amp_enabled else nullcontext()
+            with autocast_ctx:
+                latent_z = torch.randn(args.generated_images, args.nz, device=device)
+                x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
+                g_loss_accum = 0.0
+                steps_list = t_indices; S = len(steps_list)
+                for s, t_idx in enumerate(steps_list):
+                    t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
+                    x0_pred = netG(x_3d_prev, t_vec, latent_z)
+                    x_3d = sample_posterior(pos_coeff, x0_pred, x_3d_prev, t_vec)
+                    max_size = x_3d.shape[-1]
+                    idx_mat = create_balanced_slice_indices(args.generated_images, slices_per_sample, max_size, device=x_3d.device, strategy=slice_strategy)
+                    cur_x, lab_x = extract_plane_slices_controlled(x_3d, 'x', slice_indices_matrix=idx_mat)
+                    prev_x, _    = extract_plane_slices_controlled(x_3d_prev, 'x', slice_indices_matrix=idx_mat)
+                    cur_y, lab_y = extract_plane_slices_controlled(x_3d, 'y', slice_indices_matrix=idx_mat)
+                    prev_y, _    = extract_plane_slices_controlled(x_3d_prev, 'y', slice_indices_matrix=idx_mat)
+                    cur_z, lab_z = extract_plane_slices_controlled(x_3d, 'z', slice_indices_matrix=idx_mat)
+                    prev_z, _    = extract_plane_slices_controlled(x_3d_prev, 'z', slice_indices_matrix=idx_mat)
+                    fake_curr = torch.cat([cur_x, cur_y, cur_z], dim=0)
+                    fake_prev = torch.cat([prev_x, prev_y, prev_z], dim=0)
+                    labs = torch.cat([lab_x, lab_y, lab_z], dim=0)
+                    perm = torch.randperm(fake_curr.size(0), device=device)
+                    fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]
+                    t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
+                    def fwd(curr_mb, prev_mb, labs_mb, t_mb):
+                        return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
+                    logits = _microbatch_loop(fake_curr, fake_prev.detach(), labs, t_full, mb_slices, fwd)
+                    if logit_clamp is not None:
+                        logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
+                    g_loss = F.softplus(-logits).mean()
+                    g_loss_accum = g_loss_accum + g_loss
+                    remaining = S - 1 - s
+                    if g_unroll_k > 0 and remaining < g_unroll_k:
+                        x_3d_prev = x_3d
+                    else:
+                        x_3d_prev = x_3d.detach()
+                g_total = g_loss_accum / max(1, len(steps_list))
+            scalerG.scale(g_total).backward()
+            scalerG.unscale_(optG)
+            torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=float(getattr(args, 'g_clip', 1.0)))
+            scalerG.step(optG); scalerG.update();
+            if use_ema: ema_update()
+
+            # Iteration logging
             global_step += 1
-            log_comet_metrics(experiment, {
-                "G_loss": errG,
-                "D_loss_real": errD_real,
-                "D_loss_fake": errD_fake
-            }, global_step)
+            for t_val in range(args.num_timesteps):
+                if real_count[t_val] > 0:
+                    experiment.log_metric(f"iter/D_real_logit_mean_t{t_val}", float((real_logit_sum[t_val] / real_count[t_val]).item()), step=global_step)
+                if fake_count[t_val] > 0:
+                    experiment.log_metric(f"iter/D_fake_logit_mean_t{t_val}", float((fake_logit_sum[t_val] / fake_count[t_val]).item()), step=global_step)
+            metrics = {
+                'loss/D_total': float(d_total.item()),
+                'loss/D_real': float(d_loss_real_mean.item()),
+                'loss/D_fake': float(d_loss_fake_mean.item()),
+                'loss/D_r1': float(d_reg.item()),
+                'loss/G_total': float(g_total.item()),
+            }
+            log_comet_metrics(experiment, metrics, global_step)
             log_comet_gradients(experiment, {"netG": netG, "netD": netD}, global_step)
-        if not args.no_lr_decay:
-            schedulerG.step()
-            schedulerD.step()
-        save_log_comet_grid_samples(args, experiment, device, exp_path, netG, pos_coeff, epoch)
+            if getattr(args, 'verbose', True) and isinstance(inner, tqdm):
+                inner.set_postfix({k.split('/')[-1]: f"{v:.3f}" for k, v in metrics.items()})
+
+        # Epoch end
+        if not getattr(args, 'no_lr_decay', False):
+            schedulerG.step(); schedulerD.step()
+
+        # Qualitative & structural eval
+        with torch.no_grad():
+            eval_G = netG_ema if (use_ema and netG_ema is not None) else netG
+            eval_G.eval()
+            Bv = max(1, getattr(args, 'eval_n_vols', 2))
+            x0 = create_random_3d_noise(Bv, args.num_channels, args.image_size, args.image_size, args.image_size, device)
+            x = x0
+            for i in reversed(range(args.num_timesteps)):
+                t = torch.full((Bv,), i, dtype=torch.int64, device=device)
+                latent = torch.randn(Bv, args.nz, device=device)
+                x0_pred = eval_G(x, t, latent)
+                x = sample_posterior(pos_coeff, x0_pred, x, t).detach()
+            gen_vols = x
+            save_log_comet_grid_samples(args, experiment, device, exp_path, eval_G, pos_coeff, epoch)
+            por_gen = _porosity_3d(gen_vols)
+            experiment.log_metric("porosity_gen_mean", float(por_gen.mean().item()), step=epoch)
+            experiment.log_metric("porosity_gen_std", float(por_gen.std(unbiased=False).item()), step=epoch)
+            def _gather_real_por(loader, take_batches=1):
+                vals = []; it = iter(loader)
+                for _ in range(take_batches):
+                    try: imgs = next(it).to(device)
+                    except StopIteration: break
+                    vals.append(_porosity_2d(imgs))
+                return torch.cat(vals, dim=0) if vals else torch.empty(0, device=device)
+            por_real = torch.cat([_gather_real_por(x_loader), _gather_real_por(y_loader), _gather_real_por(z_loader)], dim=0)
+            if por_real.numel():
+                experiment.log_metric("porosity_real_mean", float(por_real.mean().item()), step=epoch)
+                experiment.log_metric("porosity_real_std", float(por_real.std(unbiased=False).item()), step=epoch)
+
         if epoch % args.save_ckpt_every == 0:
-            log_comet_models(experiment, netG, exp_path, epoch)
-            checkpoint = {
+            ckpt = {
                 'epoch': epoch + 1,
                 'netG_dict': netG.state_dict(),
                 'optimizerG': optG.state_dict(),
@@ -466,105 +751,109 @@ def train(args):
                 'netD_dict': netD.state_dict(),
                 'optimizerD': optD.state_dict(),
                 'schedulerD': schedulerD.state_dict(),
-                'global_step': global_step
+                'global_step': global_step,
+                'two_phase_threshold': two_phase_threshold,
             }
-            torch.save(checkpoint, os.path.join(exp_path, 'content.pth'))
+            if use_ema and netG_ema is not None:
+                ckpt['netG_ema_dict'] = netG_ema.state_dict()
+            torch.save(ckpt, os.path.join(exp_path, 'content.pth'))
+            # also log latest G weights
+            torch.save(netG.state_dict(), os.path.join(exp_path, f'netG_{epoch}.pth'))
+            experiment.log_model(f"netG_epoch_{epoch}", os.path.join(exp_path, f'netG_{epoch}.pth'))
             print(f"Checkpoint saved at epoch {epoch}")
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser('ddgan parameters')
-    parser.add_argument('--seed', type=int, default=1024,
-                        help='seed used for initialization')
-    
-    parser.add_argument('--resume', action='store_true',default=False)
-    
-    parser.add_argument('--image_size', type=int, default=32,
-                            help='size of image')
-    parser.add_argument('--num_channels', type=int, default=1,
-                            help='channel of image')
-    parser.add_argument('--centered', action='store_false', default=True,
-                            help='-1,1 scale')
-    parser.add_argument('--use_geometric', action='store_true',default=False)
-    parser.add_argument('--beta_min', type=float, default= 0.1,
-                            help='beta_min for diffusion')
-    parser.add_argument('--beta_max', type=float, default=20.,
-                            help='beta_max for diffusion')
-    
-    parser.add_argument('--num_channels_dae', type=int, default=64,
-                            help='number of initial channels in denosing model')
-    parser.add_argument('--n_mlp', type=int, default=3,
-                            help='number of mlp layers for z')
-    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='channel multiplier')
 
-    parser.add_argument('--num_res_blocks', type=int, default=1,
-                            help='number of resnet blocks per scale')
-    parser.add_argument('--attn_resolutions', default=(8,),
-                            help='resolution of applying attention')
-    parser.add_argument('--dropout', type=float, default=0.,
-                            help='drop-out rate')
-    parser.add_argument('--resamp_with_conv', action='store_false', default=True,
-                            help='always up/down sampling with conv')
-    parser.add_argument('--conditional', action='store_false', default=True,
-                            help='noise conditional')
-    parser.add_argument('--fir', action='store_false', default=True,
-                            help='FIR')
-    parser.add_argument('--fir_kernel', default=[1, 3, 3, 1],
-                            help='FIR kernel')
-    parser.add_argument('--skip_rescale', action='store_false', default=True,
-                            help='skip rescale')
-    parser.add_argument('--resblock_type', default='biggan',
-                            help='tyle of resnet block, choice in biggan and ddpm')
-    parser.add_argument('--progressive', type=str, default='none', choices=['none', 'output_skip', 'residual'],
-                            help='progressive type for output')
-    parser.add_argument('--progressive_input', type=str, default='residual', choices=['none', 'input_skip', 'residual'],
-                        help='progressive type for input')
-    parser.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'],
-                        help='progressive combine method.')
-    parser.add_argument('--use_checkpoint', action='store_true', default=False, help='use checkpointing to save memory')
-    parser.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'],
-                        help='type of time embedding')
-    parser.add_argument('--fourier_scale', type=float, default=16.,
-                            help='scale of fourier transform')
-    parser.add_argument('--not_use_tanh', action='store_true',default=False)
-    
-    #generator and training
-    parser.add_argument('--exp', default='experiment_3d_gen', help='name of experiment')
-    parser.add_argument('--dataset', default='custom', help='name of dataset')
-    parser.add_argument('--scale_factor', type=float, default=1.0, help='scale factor for image resizing')
-    parser.add_argument('--data_paths', help='paths to the images of dataset', default={
+if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser('ddgan parameters (clean 2025)')
+    parser.add_argument('--seed', type=int, default=1024)
+    parser.add_argument('--deterministic', action='store_true', default=False)
+    parser.add_argument('--resume', action='store_true', default=False)
+
+    # data
+    parser.add_argument('--image_size', type=int, default=32)
+    parser.add_argument('--num_channels', type=int, default=1)
+    parser.add_argument('--dataset', default='2d3d_gen')
+    parser.add_argument('--centered', action='store_false', default=True, help='-1,1 scale')
+    parser.add_argument('--data_paths', type=dict, default={
         'x': ['/export/home/aaouf/workspace/images/illite_slices/slice_xy_center.tiff'],
         'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
         'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
     })
-    parser.add_argument('--crops_per_image', type=int, default=256, help='number of crops per image extracted from each image in the dataset')
-    parser.add_argument('--nz', type=int, default=100)
-    parser.add_argument('--num_timesteps', type=int, default=2)
+    parser.add_argument('--crops_per_image', type=int, default=256)
 
+    # diffusion schedule
+    parser.add_argument('--num_timesteps', type=int, default=2)
+    parser.add_argument('--schedule', type=str, default='vp', choices=['vp', 'geometric', 'cosine'])
+    parser.add_argument('--beta_min', type=float, default=0.1)
+    parser.add_argument('--beta_max', type=float, default=20.0)
+
+    # models
+    parser.add_argument('--ngf', type=int, default=64)
+    parser.add_argument('--t_emb_dim', type=int, default=256)
+    parser.add_argument('--nz', type=int, default=100)
+    parser.add_argument('--use_sn_D', action='store_true', default=False)
+
+    # training
+    parser.add_argument('--exp', default='experiment_3d_gen')
+    parser.add_argument('--lr_g', type=float, default=1.5e-4)
+    parser.add_argument('--lr_d', type=float, default=1e-4)
+    parser.add_argument('--beta1', type=float, default=0.5)
+    parser.add_argument('--beta2', type=float, default=0.9)
+    parser.add_argument('--num_epoch', type=int, default=1200)
+    parser.add_argument('--batch_size', type=int, default=64)  # not used directly; real loader BS derived
+    parser.add_argument('--generated_images', type=int, default=2)
+    parser.add_argument('--no_lr_decay', action='store_true', default=False)
+    parser.add_argument('--warmup_steps', type=int, default=0)
+
+    # stability & logging
+    parser.add_argument('--r1_gamma', type=float, default=0.5)
+    parser.add_argument('--lazy_reg', type=int, default=None)
+    parser.add_argument('--g_clip', type=float, default=1.0)
+    parser.add_argument('--use_ema', action='store_true', default=False)
+    parser.add_argument('--ema_decay', type=float, default=0.9999)
+    parser.add_argument('--verbose', action='store_true', default=True)
+    parser.add_argument('--use_diffaug', action='store_true', default=False)
+
+    # slicing / time
+    parser.add_argument('--num_slices_per_direction', type=int, default=8)
+    parser.add_argument('--slice_sampling_strategy', type=str, default='stratified', choices=['random', 'uniform', 'stratified'])
+    parser.add_argument('--t_subsample', type=int, default=1)
+    parser.add_argument('--d_steps', type=int, default=1)
+    parser.add_argument('--slices_microbatch', type=int, default=2048)
+    parser.add_argument('--g_unroll_k', type=int, default=0)
+    parser.add_argument('--logit_clamp', type=float, default=None)
+
+    # eval
+    parser.add_argument('--eval_n_vols', type=int, default=2)
+    parser.add_argument('--save_ckpt_every', type=int, default=25)
+
+    # 2-phase threshold
+    parser.add_argument('--two_phase_threshold', type=float, default=None)
+
+    # models
+    parser.add_argument('--num_channels_dae', type=int, default=64, help='number of initial channels in denosing model')
+    parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
+    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='channel multiplier')
+    parser.add_argument('--num_res_blocks', type=int, default=1, help='number of resnet blocks per scale')
+    parser.add_argument('--attn_resolutions', default=(8,), help='resolution of applying attention')
+    parser.add_argument('--dropout', type=float, default=0., help='drop-out rate')
+    parser.add_argument('--resamp_with_conv', action='store_false', default=True, help='always up/down sampling with conv')
+    parser.add_argument('--conditional', action='store_false', default=True, help='noise conditional')
+    parser.add_argument('--fir', action='store_false', default=True, help='FIR')
+    parser.add_argument('--fir_kernel', default=[1, 3, 3, 1], help='FIR kernel')
+    parser.add_argument('--skip_rescale', action='store_false', default=True, help='skip rescale')
+    parser.add_argument('--resblock_type', default='biggan', help='type of resnet block, choice in biggan and ddpm')
+    parser.add_argument('--progressive', type=str, default='none', choices=['none', 'output_skip', 'residual'], help='progressive type for output')
+    parser.add_argument('--progressive_input', type=str, default='residual', choices=['none', 'input_skip', 'residual'], help='progressive type for input')
+    parser.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'], help='progressive combine method.')
+    parser.add_argument('--use_checkpoint', action='store_true', default=False, help='use checkpointing to save memory')
+    parser.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='type of time embedding')
+    parser.add_argument('--fourier_scale', type=float, default=16., help='scale of fourier transform')
+    parser.add_argument('--not_use_tanh', action='store_true',default=False)
     parser.add_argument('--z_emb_dim', type=int, default=128)
     parser.add_argument('--t_emb_dim', type=int, default=256)
-    parser.add_argument('--batch_size', type=int, default=64, help='input batch size')
-    parser.add_argument('--generated_images', type=int, default=2, help='number of generated images per epoch')
-    parser.add_argument('--num_epoch', type=int, default=1200)
-    parser.add_argument('--ngf', type=int, default=64)
-
-    parser.add_argument('--lr_g', type=float, default=1.5e-4, help='learning rate g')
-    parser.add_argument('--lr_d', type=float, default=1e-4, help='learning rate d')
-    parser.add_argument('--beta1', type=float, default=0.5,
-                            help='beta1 for adam')
-    parser.add_argument('--beta2', type=float, default=0.9,
-                            help='beta2 for adam')
-    parser.add_argument('--no_lr_decay',action='store_true', default=False)
-    
-    parser.add_argument('--use_ema', action='store_true', default=False,
-                            help='use EMA or not')
-    parser.add_argument('--ema_decay', type=float, default=0.9999, help='decay rate for EMA')
-    
-    parser.add_argument('--r1_gamma', type=float, default=0.5, help='coef for r1 reg')
-    parser.add_argument('--lazy_reg', type=int, default=None,
-                        help='lazy regulariation.')
-
-    parser.add_argument('--save_ckpt_every', type=int, default=25, help='save ckpt every x epochs')
 
     args = parser.parse_args()
     train(args)
-

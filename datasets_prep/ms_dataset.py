@@ -1,10 +1,104 @@
 import torch
 from torch.utils.data import Dataset
 from PIL import Image
-import torchvision.transforms as transforms
+from torchvision import transforms
 import random
 import numpy as np
 
+import random
+
+import torch
+import random
+from torch.utils.data import Dataset
+from PIL import Image
+from torchvision import transforms
+
+
+class SliceDataset(Dataset):
+    def __init__(self, image_paths, crop_size=128, crops_per_image=5, device='cuda'):
+        """
+        Args:
+            image_paths (list): list of image file paths (all from one direction)
+            crop_size (int): square crop size
+            crops_per_image (int): number of random crops per image
+            device (str): PyTorch device to store images ('cuda', 'cpu', etc.)
+        """
+        self.crop_size = crop_size
+        self.crops_per_image = crops_per_image
+        self.device = device
+        self.to_tensor = transforms.ToTensor()
+        
+        # Preload all images into memory on the specified device
+        print(f"Preloading {len(image_paths)} images to {device}...")
+        self.images = []
+        self.valid_crop_bounds = []  # Store valid crop bounds for each image
+        
+        for i, img_path in enumerate(image_paths):
+            try:
+                # Load image as RGB
+                img = Image.open(img_path).convert('RGB')
+                w, h = img.size
+                
+                if w < self.crop_size or h < self.crop_size:
+                    print(f"Warning: Skipping image {img_path} - too small for crop size {self.crop_size}")
+                    continue
+                
+                # Convert to tensor and move to device
+                img_tensor = self.to_tensor(img).to(device)
+                self.images.append(img_tensor)
+                
+                # Store valid crop bounds (max top-left coordinates for crops)
+                max_top = h - self.crop_size
+                max_left = w - self.crop_size
+                self.valid_crop_bounds.append((max_top, max_left))
+                
+            except Exception as e:
+                print(f"Warning: Failed to load image {img_path}: {e}")
+                continue
+        
+        print(f"Successfully loaded {len(self.images)} images")
+        print(f"Memory usage: {self.get_memory_usage():.2f} MB")
+        
+        if len(self.images) == 0:
+            raise ValueError("No valid images could be loaded")
+    
+    def __len__(self):
+        return len(self.images) * self.crops_per_image
+    
+    def __getitem__(self, idx):
+        img_idx = idx // self.crops_per_image
+        
+        # Get preloaded image tensor (already on device)
+        img = self.images[img_idx]
+        max_top, max_left = self.valid_crop_bounds[img_idx]
+        
+        # Random crop coordinates
+        top = random.randint(0, max_top)
+        left = random.randint(0, max_left)
+        
+        # Fast tensor crop (no I/O, already on device)
+        cropped_img = img[:, top:top + self.crop_size, left:left + self.crop_size]
+        
+        # Min-max scale to [-1, 1]
+        min_val = cropped_img.amin()
+        max_val = cropped_img.amax()
+        
+        if max_val > min_val:  # normal case
+            cropped_img = 2 * (cropped_img - min_val) / (max_val - min_val) - 1
+        else:  # flat image — avoid division by zero
+            cropped_img = torch.zeros_like(cropped_img)
+        
+        return cropped_img
+    
+    def get_memory_usage(self):
+        """Returns approximate memory usage in MB"""
+        if not self.images:
+            return 0
+        
+        total_elements = sum(img.numel() for img in self.images)
+        # Assuming float32 tensors (4 bytes per element)
+        memory_mb = (total_elements * 4) / (1024 * 1024)
+        return memory_mb
 
 class MSSliceDataset(Dataset):
     """

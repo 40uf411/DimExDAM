@@ -290,60 +290,135 @@ def extract_plane_slices(volume_3d, plane, num_slices=None, indices=None):
    else:
        raise ValueError(f"Unknown plane: {plane}")
 
-def extract_slices(volume_3d, num_slices=5, indices=None, shuffle=True):
+def extract_plane_slices_controlled(volume_3d, plane, slice_indices_matrix=None, slices_per_sample=None, sampling_strategy='random'):
     """
-    Extract 2D slices from 3D volume
+    Extracts 2D slices from a 3D cubic volume with controlled sampling.
     
     Args:
-        volume_3d: Tensor of shape [batch, channels, depth, height, width]
-        num_slices: Number of slices to extract (if None, use all slices)
-        indices: Optional list of indices to extract slices from (if None, random indices will be used)
+        volume_3d (torch.Tensor): Tensor of shape [B, C, D, H, W] where D=H=W (cubic).
+        plane (str): The plane to slice: 'x' (axial), 'y' (coronal), or 'z' (sagittal).
+        slice_indices_matrix (torch.Tensor, optional): 2D tensor of shape [B, N] where each row 
+            contains the slice indices for that batch sample. Takes precedence over slices_per_sample.
+        slices_per_sample (int, optional): Number of slices to extract per sample. 
+            Required if slice_indices_matrix is None.
+        sampling_strategy (str): Sampling strategy when using slices_per_sample: 'random', 'uniform', or 'stratified'.
     
     Returns:
-        2D slices tensor of shape [batch * num_slices, channels, H, W]
+        tuple[torch.Tensor, torch.Tensor]:
+        - slices: 4D tensor of shape [B*N, C, H, W] containing extracted 2D slices
+        - labels: 1D tensor of shape [B*N] with plane labels (0='x', 1='y', 2='z')
+        
+    Example:
+        # Extract specific slices
+        indices = torch.tensor([[0, 5, 10], [2, 7, 12]])  # 2 samples, 3 slices each
+        slices, labels = extract_plane_slices_controlled(volume, 'x', slice_indices_matrix=indices)
+        # Output: slices.shape = [6, C, H, W], labels.shape = [6]
+        
+        # Extract random slices
+        slices, labels = extract_plane_slices_controlled(volume, 'x', slices_per_sample=16)
+        # Output: slices.shape = [B*16, C, H, W], labels.shape = [B*16]
     """
-    batch_size = volume_3d.shape[0]
-    depth = volume_3d.shape[2]  # Extract depth from volume_3d dimensions
-    height = volume_3d.shape[3]
-    width = volume_3d.shape[4]
+    b, c, d, h, w = volume_3d.shape
     
-    if indices is None:
-      if num_slices is None:
-        raise ValueError("num_slices must be specified if indices is None")
-      indices_depth = torch.randint(0, depth, (num_slices,), device=volume_3d.device)
-      indices_height = torch.randint(0, height, (num_slices,), device=volume_3d.device)
-      indices_width = torch.randint(0, width, (num_slices,), device=volume_3d.device)
+    # Map plane to dimension info (simplified for cubic volumes)
+    plane_config = {
+        'x': {'label': 0, 'max_size': d},  # slice along depth
+        'y': {'label': 1, 'max_size': h},  # slice along height
+        'z': {'label': 2, 'max_size': w}   # slice along width
+    }
+    
+    if plane not in plane_config:
+        raise ValueError(f"Unknown plane: '{plane}'. Must be one of {list(plane_config.keys())}.")
+    
+    config = plane_config[plane]
+    label = config['label']
+    max_size = config['max_size']
+    
+    # Handle input parameters
+    if slice_indices_matrix is not None:
+        if slice_indices_matrix.dim() != 2:
+            raise ValueError("slice_indices_matrix must be a 2D tensor")
+        if slice_indices_matrix.shape[0] != b:
+            raise ValueError(f"slice_indices_matrix first dimension must match batch size {b}")
+        
+        indices_matrix = slice_indices_matrix
+        n_slices = indices_matrix.shape[1]
+        
+        # Validate indices are within bounds
+        if torch.any(indices_matrix >= max_size) or torch.any(indices_matrix < 0):
+            raise ValueError(f"Slice indices must be in range [0, {max_size})")
+            
+    elif slices_per_sample is not None:
+        n_slices = slices_per_sample
+        # Use helper function to generate indices with specified strategy
+        indices_matrix = create_balanced_slice_indices(b, n_slices, max_size, volume_3d.device, sampling_strategy)
     else:
-      indices_depth = indices_height = indices_width = indices
+        raise ValueError("Either slice_indices_matrix or slices_per_sample must be provided")
+    
+    # Create batch indices for advanced indexing
+    batch_indices = torch.arange(b, device=volume_3d.device).unsqueeze(1).expand(b, n_slices)
+    
+    # Flatten for vectorized extraction
+    flat_batch_indices = batch_indices.flatten()  # [B*N]
+    flat_slice_indices = indices_matrix.flatten()  # [B*N]
+    
+    # Extract slices using advanced indexing - maintains gradients
+    if plane == 'x':
+        extracted_slices = volume_3d[flat_batch_indices, :, flat_slice_indices, :, :]
+    elif plane == 'y':
+        extracted_slices = volume_3d[flat_batch_indices, :, :, flat_slice_indices, :]
+    else:  # plane == 'z'
+        extracted_slices = volume_3d[flat_batch_indices, :, :, :, flat_slice_indices]
+    
+    # Create labels
+    total_slices = b * n_slices
+    labels = torch.full((total_slices,), label, dtype=torch.long, device=volume_3d.device)
+    
+    return extracted_slices, labels
 
-    slices = []
-    # Extract axial slices (plane 'xy')
-    for idx in indices_depth:
-      slices.append(volume_3d[:, :, idx, :, :])  # [B, C, H, W]
-
-    # Extract coronal slices (plane 'xz')
-    for idx in indices_height:
-      slices.append(volume_3d[:, :, :, idx, :])  # [B, C, D, W]
-
-    # Extract sagittal slices (plane 'yz')
-    for idx in indices_width:
-      slices.append(volume_3d[:, :, :, :, idx])  # [B, C, D, H]
-
-    # Concatenate all slices
-    slices = torch.cat(slices, dim=0)  # [B*num_slices*3, C, ...]
-    labels = torch.cat([
-        torch.zeros(num_slices, dtype=torch.long, device=volume_3d.device),
-        torch.ones(num_slices, dtype=torch.long, device=volume_3d.device),
-        2 * torch.ones(num_slices, dtype=torch.long, device=volume_3d.device)
-    ], dim=0)  # [B*num_slices*3]
-    # Shuffle if requested
-    if shuffle:
-      perm = torch.randperm(slices.shape[0])
-      slices = slices[perm]
-      labels = labels[perm]
-    return slices
-
-
+def create_balanced_slice_indices(batch_size, slices_per_sample, max_slice_idx, device=None, strategy='random'):
+    """
+    Helper function to create slice indices matrix with different sampling strategies.
+    
+    Args:
+        batch_size (int): Number of samples in batch
+        slices_per_sample (int): Number of slices per sample
+        max_slice_idx (int): Maximum valid slice index
+        device: PyTorch device
+        strategy (str): 'random', 'uniform', 'stratified'
+        
+    Returns:
+        torch.Tensor: Indices matrix of shape [batch_size, slices_per_sample]
+    """
+    if device is None:
+        device = torch.device('cpu')
+    
+    if strategy == 'random':
+        return torch.randint(0, max_slice_idx, (batch_size, slices_per_sample), device=device)
+    
+    elif strategy == 'uniform':
+        # Evenly spaced slices
+        base_indices = torch.linspace(0, max_slice_idx-1, slices_per_sample, device=device).long()
+        return base_indices.unsqueeze(0).expand(batch_size, -1)
+    
+    elif strategy == 'stratified':
+        if slices_per_sample > max_slice_idx:
+            # Fallback to random if more slices requested than available
+            return torch.randint(0, max_slice_idx, (batch_size, slices_per_sample), device=device)
+        
+        # Simplified stratified approach - fully vectorized
+        stratum_size = max_slice_idx / slices_per_sample
+        base_positions = torch.arange(slices_per_sample, device=device, dtype=torch.float32) * stratum_size
+        
+        # Add random offset within each stratum for each batch sample
+        random_offsets = torch.rand(batch_size, slices_per_sample, device=device) * stratum_size
+        indices = (base_positions.unsqueeze(0) + random_offsets).long()
+        
+        # Ensure indices are within valid range
+        return torch.clamp(indices, max=max_slice_idx - 1)
+    
+    else:
+        raise ValueError(f"Unknown strategy: {strategy}")
 
 def create_random_3d_noise(batch_size, channels, depth, height, width, device):
     """
