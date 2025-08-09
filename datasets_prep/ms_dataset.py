@@ -87,8 +87,8 @@ class SliceDataset(Dataset):
             cropped_img = 2 * (cropped_img - min_val) / (max_val - min_val) - 1
         else:  # flat image — avoid division by zero
             cropped_img = torch.zeros_like(cropped_img)
-        
-        return cropped_img
+        # return only one channel
+        return cropped_img[0:1, :, :]
     
     def get_memory_usage(self):
         """Returns approximate memory usage in MB"""
