@@ -16,22 +16,29 @@ from collections import abc
 
 module_path = os.path.dirname(__file__)
 
-upfirdn2d_op = load(
-    "upfirdn2d",
-    sources=[
-        os.path.join(module_path, "upfirdn2d.cpp"),
-        os.path.join(module_path, "upfirdn2d_kernel.cu"),
-    ],
-)
+DISABLE_UPFIRDN = int(os.environ.get("DISABLE_CUSTOM_UPFIRDN", "0")) == 1
+CAN_BUILD_CUDA = (torch.cuda.is_available()
+                  and torch.utils.cpp_extension.CUDA_HOME is not None
+                  and not DISABLE_UPFIRDN)
 
-upfirdn3d_op = load(
-    "upfirdn3d",
-    sources=[
-        os.path.join(module_path, "upfirdn3d.cpp"),
-        os.path.join(module_path, "upfirdn3d_kernel.cu"),
-    ],
-)
+upfirdn2d_op = None
+upfirdn3d_op = None
+module_path = os.path.dirname(__file__)
 
+if CAN_BUILD_CUDA:
+    try:
+        upfirdn2d_op = load(
+            "upfirdn2d",
+            sources=[os.path.join(module_path, "upfirdn2d.cpp"),
+                     os.path.join(module_path, "upfirdn2d_kernel.cu")],
+        )
+        upfirdn3d_op = load(
+            "upfirdn3d",
+            sources=[os.path.join(module_path, "upfirdn3d.cpp"),
+                     os.path.join(module_path, "upfirdn3d_kernel.cu")],
+        )
+    except Exception as e:
+        print("[upfirdn] Build failed, falling back to native ops:", e)
 class UpFirDn2dBackward(Function):
     @staticmethod
     def forward(
@@ -312,28 +319,22 @@ class UpFirDn3d(Function):
 
 
 
-def upfirdn2d(input, kernel, up=1, down=1, pad=(0, 0)):
-    if input.device.type == "cpu":
-        out = upfirdn2d_native(
-            input, kernel, up, up, down, down, pad[0], pad[1], pad[0], pad[1]
-        )
-
+def upfirdn2d(input, kernel, up=1, down=1, pad=(0, 0), use_native=False):
+    use_native = use_native or (upfirdn2d_op is None)
+    if input.device.type == "cpu" or use_native:
+        return upfirdn2d_native(input, kernel, up, up, down, down, pad[0], pad[1], pad[0], pad[1])
     else:
-        out = UpFirDn2d.apply(
-            input, kernel, (up, up), (down, down), (pad[0], pad[1], pad[0], pad[1])
-        )
-
-    return out
+        return UpFirDn2d.apply(input, kernel, (up, up), (down, down), (pad[0], pad[1], pad[0], pad[1]))
 
 def upfirdn3d(input, kernel, up=1, down=1, pad=(0, 0), use_native=False):
+    use_native = use_native or (upfirdn3d_op is None)
     if input.device.type == "cpu" or use_native:
-        return upfirdn3d_native(
-            input, kernel, up, up, up, down, down, down, pad[0], pad[1], pad[0], pad[1], pad[0], pad[1]
-        )
+        return upfirdn3d_native(input, kernel, up, up, up, down, down, down,
+                                pad[0], pad[1], pad[0], pad[1], pad[0], pad[1])
     else:
-        return UpFirDn3d.apply(
-            input, kernel, (up, up, up), (down, down, down), (pad[0], pad[1], pad[0], pad[1], pad[0], pad[1])
-        )
+        return UpFirDn3d.apply(input, kernel, (up, up, up), (down, down, down),
+                               (pad[0], pad[1], pad[0], pad[1], pad[0], pad[1]))
+
 
 def upfirdn2d_ada(input, kernel, up=1, down=1, pad=(0, 0)):
     if not isinstance(up, abc.Iterable):

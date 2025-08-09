@@ -16,13 +16,24 @@ from torch.utils.cpp_extension import load
 
 
 module_path = os.path.dirname(__file__)
-fused = load(
-    "fused",
-    sources=[
-        os.path.join(module_path, "fused_bias_act.cpp"),
-        os.path.join(module_path, "fused_bias_act_kernel.cu"),
-    ],
-)
+DISABLE_FUSED = int(os.environ.get("DISABLE_FUSED_ACT", "0")) == 1
+USE_CUDA = (torch.cuda.is_available()
+            and torch.utils.cpp_extension.CUDA_HOME is not None
+            and not DISABLE_FUSED)
+
+fused = None
+if USE_CUDA:
+    try:
+        module_path = os.path.dirname(__file__)
+        fused = load(
+            "fused",
+            sources=[
+                os.path.join(module_path, "fused_bias_act.cpp"),
+                os.path.join(module_path, "fused_bias_act_kernel.cu"),
+            ],
+        )
+    except Exception as e:
+        print("[fused_act] Build failed, falling back to PyTorch ops:", e)
 
 
 class FusedLeakyReLUFunctionBackward(Function):
@@ -91,15 +102,12 @@ class FusedLeakyReLU(nn.Module):
         return fused_leaky_relu(input, self.bias, self.negative_slope, self.scale)
 
 
-def fused_leaky_relu(input, bias, negative_slope=0.2, scale=2 ** 0.5):
-    if input.device.type == "cpu":
-        rest_dim = [1] * (input.ndim - bias.ndim - 1)
-        return (
-            F.leaky_relu(
-                input + bias.view(1, bias.shape[0], *rest_dim), negative_slope=0.2
-            )
-            * scale
-        )
-
-    else:
-        return FusedLeakyReLUFunction.apply(input, bias, negative_slope, scale)
+def fused_leaky_relu(x, bias, negative_slope=0.2, scale=2 ** 0.5):
+    # Fast path if compiled & on CUDA
+    if (fused is not None) and x.is_cuda:
+        return FusedLeakyReLUFunction.apply(x, bias, negative_slope, scale)
+    # Fallback: add bias and standard leaky_relu (autograd safe, CPU/GPU)
+    if bias is not None:
+        b = bias.view(1, -1, *([1] * (x.ndim - 2)))
+        x = x + b
+    return F.leaky_relu(x, negative_slope) * scale
