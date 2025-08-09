@@ -853,7 +853,6 @@ if __name__ == '__main__':
     parser.add_argument('--fourier_scale', type=float, default=16., help='scale of fourier transform')
     parser.add_argument('--not_use_tanh', action='store_true',default=False)
     parser.add_argument('--z_emb_dim', type=int, default=128)
-    parser.add_argument('--t_emb_dim', type=int, default=256)
 
     args = parser.parse_args()
     train(args)
