@@ -221,18 +221,6 @@ def sample_from_model_3d(coeff: PosteriorCoefficients, generator: nn.Module, n_t
     return x.detach()
 
 
-def _maybe_sn(module: nn.Module, use_sn: bool) -> nn.Module:
-    if not use_sn:
-        return module
-    for name, layer in module.named_modules():
-        if isinstance(layer, (nn.Conv2d, nn.Linear)):
-            try:
-                setattr(module, name.split('.')[-1], nn.utils.spectral_norm(layer))
-            except Exception:
-                pass
-    return module
-
-
 def get_models(args, device: torch.device):
     import torch.optim as optim
 
@@ -240,10 +228,10 @@ def get_models(args, device: torch.device):
     use_sn_D = bool(getattr(args, 'use_sn_D', False))
     act = nn.LeakyReLU(0.2)
     if args.image_size < 64:
-        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
+        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=use_sn_D)
     else:
-        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
-    netD = _maybe_sn(netD.to(device), use_sn_D)
+        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=use_sn_D)
+
 
     optG = optim.Adam(netG.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_g', 0.0))
     optD = optim.Adam(netD.parameters(), lr=args.lr_d, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_d', 0.0))
@@ -773,7 +761,7 @@ if __name__ == '__main__':
     parser.add_argument('--resume', action='store_true', default=False)
 
     # data
-    parser.add_argument('--image_size', type=int, default=32)
+    parser.add_argument('--image_size', type=int, default=64)
     parser.add_argument('--num_channels', type=int, default=1)
     parser.add_argument('--dataset', default='2d3d_gen')
     parser.add_argument('--centered', action='store_false', default=True, help='-1,1 scale')
@@ -782,10 +770,10 @@ if __name__ == '__main__':
         'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
         'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
     })
-    parser.add_argument('--crops_per_image', type=int, default=256)
+    parser.add_argument('--crops_per_image', type=int, default=512)
 
     # diffusion schedule
-    parser.add_argument('--num_timesteps', type=int, default=2)
+    parser.add_argument('--num_timesteps', type=int, default=4)
     parser.add_argument('--schedule', type=str, default='vp', choices=['vp', 'geometric', 'cosine'])
     parser.add_argument('--beta_min', type=float, default=0.1)
     parser.add_argument('--beta_max', type=float, default=20.0)
@@ -794,12 +782,12 @@ if __name__ == '__main__':
     parser.add_argument('--ngf', type=int, default=64)
     parser.add_argument('--t_emb_dim', type=int, default=256)
     parser.add_argument('--nz', type=int, default=100)
-    parser.add_argument('--use_sn_D', action='store_true', default=False)
+    parser.add_argument('--use_sn_D', action='store_true', default=True)
 
     # training
     parser.add_argument('--exp', default='experiment_3d_gen')
     parser.add_argument('--lr_g', type=float, default=1.5e-4)
-    parser.add_argument('--lr_d', type=float, default=1e-4)
+    parser.add_argument('--lr_d', type=float, default=5e-5)
     parser.add_argument('--beta1', type=float, default=0.5)
     parser.add_argument('--beta2', type=float, default=0.9)
     parser.add_argument('--num_epoch', type=int, default=1200)
@@ -809,8 +797,8 @@ if __name__ == '__main__':
     parser.add_argument('--warmup_steps', type=int, default=0)
 
     # stability & logging
-    parser.add_argument('--r1_gamma', type=float, default=0.5)
-    parser.add_argument('--lazy_reg', type=int, default=None)
+    parser.add_argument('--r1_gamma', type=float, default=10)
+    parser.add_argument('--lazy_reg', type=int, default=16)
     parser.add_argument('--g_clip', type=float, default=1.0)
     parser.add_argument('--use_ema', action='store_true', default=False)
     parser.add_argument('--ema_decay', type=float, default=0.9999)
@@ -834,11 +822,11 @@ if __name__ == '__main__':
     parser.add_argument('--two_phase_threshold', type=float, default=None)
 
     # models
-    parser.add_argument('--num_channels_dae', type=int, default=64, help='number of initial channels in denosing model')
+    parser.add_argument('--num_channels_dae', type=int, default=32, help='number of initial channels in denosing model')
     parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
-    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 1, 2, 2, 4], help='channel multiplier')
+    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 1, 2, 2, 4, 4], help='channel multiplier')
     parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
-    parser.add_argument('--attn_resolutions', default=(8,), help='resolution of applying attention')
+    parser.add_argument('--attn_resolutions', default=(16,), help='resolution of applying attention')
     parser.add_argument('--dropout', type=float, default=0., help='drop-out rate')
     parser.add_argument('--resamp_with_conv', action='store_false', default=True, help='always up/down sampling with conv')
     parser.add_argument('--conditional', action='store_false', default=True, help='noise conditional')
