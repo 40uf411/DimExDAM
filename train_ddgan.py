@@ -836,8 +836,8 @@ if __name__ == '__main__':
     # models
     parser.add_argument('--num_channels_dae', type=int, default=64, help='number of initial channels in denosing model')
     parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
-    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='channel multiplier')
-    parser.add_argument('--num_res_blocks', type=int, default=1, help='number of resnet blocks per scale')
+    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 1, 2, 2, 4], help='channel multiplier')
+    parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
     parser.add_argument('--attn_resolutions', default=(8,), help='resolution of applying attention')
     parser.add_argument('--dropout', type=float, default=0., help='drop-out rate')
     parser.add_argument('--resamp_with_conv', action='store_false', default=True, help='always up/down sampling with conv')

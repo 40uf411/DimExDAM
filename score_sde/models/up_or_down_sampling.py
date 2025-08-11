@@ -134,7 +134,7 @@ def naive_upsample_2d(x, factor=2):
 def naive_upsample_3d(x, factor=2):
   _N, C, D, H, W = x.shape
   x = torch.reshape(x, (-1, C, D, 1, H, 1, W, 1))
-  x = x.repeat(1, 1, 1, factor, 1, factor)
+  x = x.repeat(1, 1, 1, factor, 1, factor, 1, factor)
   return torch.reshape(x, (-1, C, D * factor, H * factor, W * factor))
 
 def naive_downsample_2d(x, factor=2):
