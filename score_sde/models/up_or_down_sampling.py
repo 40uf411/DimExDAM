@@ -215,8 +215,8 @@ def upsample_conv_2d(x, w, k=None, factor=2, gain=1):
   #     padding='VALID',
   #     data_format=data_format)
   ## JAX equivalent
-  
-  return upfirdn2d(x, torch.tensor(k, device=x.device),
+
+  return upfirdn2d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
                    pad=((p + 1) // 2 + factor - 1, p // 2 + 1))
 
 def upsample_conv_3d(x, w, k=None, factor=2, gain=1, use_native=False):
@@ -280,7 +280,7 @@ def upsample_conv_3d(x, w, k=None, factor=2, gain=1, use_native=False):
 
   x = F.conv_transpose3d(x, w, stride=stride, output_padding=output_padding, padding=0)
 
-  return upfirdn3d(x, torch.tensor(k, device=x.device),
+  return upfirdn3d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
                    pad=((p + 1) // 2 + factor - 1, p // 2 + 1), use_native=use_native)
 
 def conv_downsample_2d(x, w, k=None, factor=2, gain=1):
@@ -315,7 +315,7 @@ def conv_downsample_2d(x, w, k=None, factor=2, gain=1):
   k = _setup_kernel(k) * gain
   p = (k.shape[0] - factor) + (convW - 1)
   s = [factor, factor]
-  x = upfirdn2d(x, torch.tensor(k, device=x.device),
+  x = upfirdn2d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
                 pad=((p + 1) // 2, p // 2))
   return F.conv2d(x, w, stride=s, padding=0)
 
@@ -351,7 +351,7 @@ def conv_downsample_3d(x, w, k=None, factor=2, gain=1, use_native=False):
   k = _setup_kernel_3d(k) * gain
   p = (k.shape[0] - factor) + (convW - 1)
   s = [factor, factor, factor]
-  x = upfirdn3d(x, torch.tensor(k, device=x.device),
+  x = upfirdn3d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
                 pad=((p + 1) // 2, p // 2), use_native=use_native)
   return F.conv3d(x, w, stride=s, padding=0)
 
@@ -384,7 +384,7 @@ def upsample_2d(x, k=None, factor=2, gain=1):
     k = [1] * factor
   k = _setup_kernel(k) * (gain * (factor ** 2))
   p = k.shape[0] - factor
-  return upfirdn2d(x, torch.tensor(k, device=x.device),
+  return upfirdn2d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
                    up=factor, pad=((p + 1) // 2 + factor - 1, p // 2))
 
 def upsample_3d(x, k=None, factor=2, gain=1, use_native=False):
@@ -415,7 +415,7 @@ def upsample_3d(x, k=None, factor=2, gain=1, use_native=False):
     k = [1] * factor
   k = _setup_kernel_3d(k) * (gain * (factor ** 3))
   p = k.shape[0] - factor
-  return upfirdn3d(x, torch.tensor(k, device=x.device),
+  return upfirdn3d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
                    up=factor, pad=((p + 1) // 2 + factor - 1, p // 2), use_native=use_native)
 
 def downsample_2d(x, k=None, factor=2, gain=1):
@@ -447,7 +447,7 @@ def downsample_2d(x, k=None, factor=2, gain=1):
     k = [1] * factor
   k = _setup_kernel(k) * gain
   p = k.shape[0] - factor
-  return upfirdn2d(x, torch.tensor(k, device=x.device),
+  return upfirdn2d(x, torch.tensor(k, device=x.device, dtype=x.dtype),
                    down=factor, pad=((p + 1) // 2, p // 2))
 
 def downsample_3d(x, k=None, factor=2, gain=1, use_native=False):
