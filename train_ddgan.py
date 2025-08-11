@@ -384,9 +384,9 @@ def train(args):
 
     real_batch_size_per_plane = int(getattr(args, 'generated_images', 2)) * slices_per_sample
 
-    x_dataset = SliceDataset(args.data_paths['x'], crop_size=args.image_size, crops_per_image=args.crops_per_image, device=device)
-    y_dataset = SliceDataset(args.data_paths['y'], crop_size=args.image_size, crops_per_image=args.crops_per_image, device=device)
-    z_dataset = SliceDataset(args.data_paths['z'], crop_size=args.image_size, crops_per_image=args.crops_per_image, device=device)
+    x_dataset = SliceDataset(args.data_paths['x'], crop_size=args.image_size, crops_per_image=args.crops_per_image)
+    y_dataset = SliceDataset(args.data_paths['y'], crop_size=args.image_size, crops_per_image=args.crops_per_image)
+    z_dataset = SliceDataset(args.data_paths['z'], crop_size=args.image_size, crops_per_image=args.crops_per_image)
 
     def make_loader(ds):
         return DataLoader(

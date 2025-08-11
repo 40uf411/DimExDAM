@@ -15,21 +15,19 @@ from torchvision import transforms
 
 
 class SliceDataset(Dataset):
-    def __init__(self, image_paths, crop_size=128, crops_per_image=5, device='cuda'):
+    def __init__(self, image_paths, crop_size=128, crops_per_image=5):
         """
         Args:
             image_paths (list): list of image file paths (all from one direction)
             crop_size (int): square crop size
             crops_per_image (int): number of random crops per image
-            device (str): PyTorch device to store images ('cuda', 'cpu', etc.)
         """
         self.crop_size = crop_size
         self.crops_per_image = crops_per_image
-        self.device = device
         self.to_tensor = transforms.ToTensor()
         
         # Preload all images into memory on the specified device
-        print(f"Preloading {len(image_paths)} images to {device}...")
+        print(f"Preloading {len(image_paths)} images to CPU...")
         self.images = []
         self.valid_crop_bounds = []  # Store valid crop bounds for each image
         
@@ -44,7 +42,7 @@ class SliceDataset(Dataset):
                     continue
                 
                 # Convert to tensor and move to device
-                img_tensor = self.to_tensor(img).to(device)
+                img_tensor = self.to_tensor(img)
                 self.images.append(img_tensor)
                 
                 # Store valid crop bounds (max top-left coordinates for crops)
