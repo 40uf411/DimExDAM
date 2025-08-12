@@ -35,7 +35,6 @@ class TimestepEmbedding(nn.Module):
 
     def forward(self, temp):
         temb = get_sinusoidal_positional_embedding(temp, self.embedding_dim)
-        print(temb.shape, temb.device)
         temb = self.main(temb)
         return temb
 

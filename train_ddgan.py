@@ -230,7 +230,7 @@ def get_models(args, device: torch.device):
         netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
     else:
         netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
-
+    netD = netD.to(device)
 
     optG = optim.Adam(netG.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_g', 0.0))
     optD = optim.Adam(netD.parameters(), lr=args.lr_d, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_d', 0.0))
