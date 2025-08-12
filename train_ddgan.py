@@ -225,12 +225,11 @@ def get_models(args, device: torch.device):
     import torch.optim as optim
 
     netG = NCSNpp(args).to(device)
-    use_sn_D = bool(getattr(args, 'use_sn_D', False))
     act = nn.LeakyReLU(0.2)
     if args.image_size < 64:
-        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=use_sn_D)
+        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
     else:
-        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=use_sn_D)
+        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
 
 
     optG = optim.Adam(netG.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_g', 0.0))
@@ -567,6 +566,7 @@ def train(args):
                         x_t, x_tp1 = q_sample_pairs(coeff, real_imgs, t_real)
                         x_t.requires_grad_(True)
                         def fwd(curr_mb, prev_mb, labs_mb, t_mb):
+                            # 
                             return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
                         logits = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
                         if logit_clamp is not None:
