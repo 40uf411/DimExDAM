@@ -524,7 +524,7 @@ def train(args):
             print(f"=> loaded checkpoint (epoch {ckpt['epoch']})")
 
     # Training knobs
-    amp_enabled = False, (device.type == 'cuda')
+    amp_enabled = False #(device.type == 'cuda')
     r1_gamma = float(getattr(args, 'r1_gamma', 0.5))
     lazy_reg = getattr(args, 'lazy_reg', None)
     g_clip = float(getattr(args, 'g_clip', 1.0))
