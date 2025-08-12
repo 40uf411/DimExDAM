@@ -15,22 +15,16 @@ dense = dense_layer.dense
 conv2d = dense_layer.conv2d
 get_sinusoidal_positional_embedding = layers.get_timestep_embedding
 
-def apply_spectral_norm(module: nn.Module, use_sn: bool) -> nn.Module:
+def maybe_sn(module: nn.Module, use_sn: bool) -> nn.Module:
     """Apply spectral normalization to Conv2d and Linear layers if use_sn is True."""
     if not use_sn:
         return module
-    
-    def apply_sn_recursively(m):
-        for name, child in m.named_children():
-            if isinstance(child, (nn.Conv2d, nn.Linear)):
-                try:
-                    setattr(m, name, nn.utils.spectral_norm(child))
-                except Exception:
-                    pass
-            else:
-                apply_sn_recursively(child)
-    
-    apply_sn_recursively(module)
+    for name, layer in module.named_modules():
+        if isinstance(layer, (nn.Conv2d, nn.Linear)):
+            try:
+                setattr(module, name.split('.')[-1], nn.utils.spectral_norm(layer))
+            except Exception:
+                pass
     return module
 
 class TimestepEmbedding(nn.Module):
@@ -47,10 +41,13 @@ class TimestepEmbedding(nn.Module):
             dense(hidden_dim, output_dim),
         )
         # Apply spectral normalization if requested
-        self.main = apply_spectral_norm(self.main, use_sn)
+        self.main = maybe_sn(self.main, use_sn)
 
     def forward(self, temp):
+        dev  = next(self.main.parameters()).device
+        dt   = next(self.main.parameters()).dtype
         temb = get_sinusoidal_positional_embedding(temp, self.embedding_dim)
+        temb = temb.to(device=dev, dtype=dt)
         temb = self.main(temb)
         return temb
 
@@ -75,10 +72,13 @@ class PlaneEmbedding(nn.Module):
             dense(hidden_dim, output_dim),
         )
         # Apply spectral normalization if requested
-        self.main = apply_spectral_norm(self.main, use_sn)
+        self.main = maybe_sn(self.main, use_sn)
 
     def forward(self, plane_idx):
-        p_emb = self.embedding(plane_idx)
+        dev  = self.embedding.weight.device
+        dt   = self.embedding.weight.dtype
+        plane_idx = plane_idx.to(dev)
+        p_emb = self.embedding(plane_idx).to(dtype=dt)
         p_emb = self.main(p_emb)
         return p_emb
 
@@ -113,14 +113,17 @@ class DownConvBlock(nn.Module):
         )
         
         # Apply spectral normalization if requested
-        self.conv1 = apply_spectral_norm(self.conv1, use_sn)
-        self.conv2 = apply_spectral_norm(self.conv2, use_sn)
-        self.dense_t1 = apply_spectral_norm(self.dense_t1, use_sn)
-        self.skip = apply_spectral_norm(self.skip, use_sn)
+        self.conv1 = maybe_sn(self.conv1, use_sn)
+        self.conv2 = maybe_sn(self.conv2, use_sn)
+        self.dense_t1 = maybe_sn(self.dense_t1, use_sn)
+        self.skip = maybe_sn(self.skip, use_sn)
         
         self.act = act
 
     def forward(self, input, t_emb):
+        dev = next(self.dense_t1.parameters()).device
+        dt  = next(self.dense_t1.parameters()).dtype
+        t_emb = t_emb.to(device=dev, dtype=dt)
         out = self.act(input)
         out = self.conv1(out)
         out += self.dense_t1(t_emb)[..., None, None]
@@ -161,11 +164,11 @@ class Discriminator_small(nn.Module):
             self.act,
             dense(t_emb_dim * 2, t_emb_dim * 2),
         )
-        self.embed_fusion = apply_spectral_norm(self.embed_fusion, use_sn_D)
+        self.embed_fusion = maybe_sn(self.embed_fusion, use_sn_D)
 
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
-        self.start_conv = apply_spectral_norm(self.start_conv, use_sn_D)
+        self.start_conv = maybe_sn(self.start_conv, use_sn_D)
         
         self.conv1 = DownConvBlock(ngf * 2, ngf * 2, t_emb_dim=t_emb_dim * 2, act=act, use_sn=use_sn_D)
         self.conv2 = DownConvBlock(
@@ -179,10 +182,10 @@ class Discriminator_small(nn.Module):
         )
         
         self.final_conv = conv2d(ngf * 8 + 1, ngf * 8, 3, padding=1, init_scale=0.0)
-        self.final_conv = apply_spectral_norm(self.final_conv, use_sn_D)
+        self.final_conv = maybe_sn(self.final_conv, use_sn_D)
         
         self.end_linear = dense(ngf * 8, 1)
-        self.end_linear = apply_spectral_norm(self.end_linear, use_sn_D)
+        self.end_linear = maybe_sn(self.end_linear, use_sn_D)
         
         self.stddev_group = 4
         self.stddev_feat = 1
@@ -244,10 +247,10 @@ class Discriminator_large(nn.Module):
             self.act,
             dense(t_emb_dim * 2, t_emb_dim * 2),
         )
-        self.embed_fusion = apply_spectral_norm(self.embed_fusion, use_sn_D)
+        self.embed_fusion = maybe_sn(self.embed_fusion, use_sn_D)
 
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
-        self.start_conv = apply_spectral_norm(self.start_conv, use_sn_D)
+        self.start_conv = maybe_sn(self.start_conv, use_sn_D)
         
         self.conv1 = DownConvBlock(
             ngf * 2, ngf * 4, t_emb_dim=t_emb_dim * 2, downsample=True, act=act, use_sn=use_sn_D
@@ -269,10 +272,10 @@ class Discriminator_large(nn.Module):
         )
         
         self.final_conv = conv2d(ngf * 8 + 1, ngf * 8, 3, padding=1)
-        self.final_conv = apply_spectral_norm(self.final_conv, use_sn_D)
+        self.final_conv = maybe_sn(self.final_conv, use_sn_D)
         
         self.end_linear = dense(ngf * 8, 1)
-        self.end_linear = apply_spectral_norm(self.end_linear, use_sn_D)
+        self.end_linear = maybe_sn(self.end_linear, use_sn_D)
         
         self.stddev_group = 4
         self.stddev_feat = 1

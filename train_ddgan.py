@@ -567,7 +567,6 @@ def train(args):
                         x_t, x_tp1 = q_sample_pairs(coeff, real_imgs, t_real)
                         x_t.requires_grad_(True)
                         def fwd(curr_mb, prev_mb, labs_mb, t_mb):
-                            # 
                             return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
                         logits = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
                         if logit_clamp is not None:
