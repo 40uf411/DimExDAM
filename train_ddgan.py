@@ -11,7 +11,10 @@ for directory in [custom_temp_dir, comet_cache_dir, comet_offline_dir]:
     if not os.path.exists(directory):
         os.makedirs(directory, exist_ok=True)
 
-# Set environment variables for temporary directories
+# Set environment variables
+os.environ['DISABLE_FUSED_ACT'] = '1'
+os.environ['DISABLE_CUSTOM_UPFIRDN'] = '1'
+
 os.environ["TMPDIR"] = custom_temp_dir
 os.environ["TEMP"] = custom_temp_dir
 os.environ["TMP"] = custom_temp_dir
@@ -521,7 +524,7 @@ def train(args):
             print(f"=> loaded checkpoint (epoch {ckpt['epoch']})")
 
     # Training knobs
-    amp_enabled = (device.type == 'cuda')
+    amp_enabled = False, (device.type == 'cuda')
     r1_gamma = float(getattr(args, 'r1_gamma', 0.5))
     lazy_reg = getattr(args, 'lazy_reg', None)
     g_clip = float(getattr(args, 'g_clip', 1.0))
@@ -828,7 +831,7 @@ if __name__ == '__main__':
     parser.add_argument('--dropout', type=float, default=0., help='drop-out rate')
     parser.add_argument('--resamp_with_conv', action='store_false', default=True, help='always up/down sampling with conv')
     parser.add_argument('--conditional', action='store_false', default=True, help='noise conditional')
-    parser.add_argument('--fir', action='store_false', default=True, help='FIR')
+    parser.add_argument('--fir', action='store_false', default=False, help='FIR')
     parser.add_argument('--fir_kernel', default=[1, 3, 3, 1], help='FIR kernel')
     parser.add_argument('--skip_rescale', action='store_false', default=True, help='skip rescale')
     parser.add_argument('--resblock_type', default='biggan', help='type of resnet block, choice in biggan and ddpm')
