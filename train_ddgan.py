@@ -893,7 +893,12 @@ def train(args):
                         logits = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
-                        d_loss_real = F.softplus(-logits).mean()
+                        if args.loss_function == "sn":
+                            d_loss_real = F.softplus(-logits).mean()
+                        elif args.loss_function == "hinge":
+                            d_loss_real = F.relu(1.0 - logits_real).mean()
+                        else:
+                            raise ValueError(f"Unknown loss function: {args.loss_function}")
                         d_loss_real_accum = d_loss_real_accum + d_loss_real
                         with torch.no_grad():
                             for t_val in torch.unique(t_real):
@@ -933,7 +938,12 @@ def train(args):
                         logits = _microbatch_loop(fake_curr.detach(), fake_prev.detach(), labs, t_full, mb_slices, fwd)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
-                        d_loss_fake = F.softplus(logits).mean()
+                        if args.loss_function == "sn":
+                            d_loss_fake = F.softplus(logits).mean()
+                        elif args.loss_function == "hinge":
+                            d_loss_fake = F.relu(1.0 + logits).mean()
+                        else:
+                            raise ValueError(f"Unknown loss function: {args.loss_function}")
                         d_loss_fake_accum = d_loss_fake_accum + d_loss_fake
                         with torch.no_grad():
                             fake_logit_sum[t_idx] += logits.mean(); fake_count[t_idx] += 1
@@ -986,7 +996,12 @@ def train(args):
                     logits = _microbatch_loop(fake_curr, fake_prev.detach(), labs, t_full, mb_slices, fwd)
                     if logit_clamp is not None:
                         logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
-                    g_loss = F.softplus(-logits).mean()
+                    if args.loss_function == "sn":
+                        g_loss = F.softplus(-logits).mean()
+                    elif args.loss_function == "hinge":
+                        g_loss = -logits.mean()
+                    else:
+                        raise ValueError(f"Unknown loss function: {args.loss_function}")
                     g_loss_accum = g_loss_accum + g_loss
                     remaining = S - 1 - s
                     if g_unroll_k > 0 and remaining < g_unroll_k:
@@ -1139,8 +1154,7 @@ if __name__ == '__main__':
         g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Noise schedule.')
         g.add_argument('--beta_min', type=float, default=0.1, help='β_min (used by VP/geometric schedules).')
         g.add_argument('--beta_max', type=float, default=20.0, help='β_max (used by VP/geometric schedules).')
-        g.add_argument('--loss_function', type=str, default='hinge', choices=['ns', 'hinge'],
-                    help='Adversarial loss: "ns"=non-saturating logistic (StyleGAN-style), "hinge" (BigGAN-style).')
+        g.add_argument('--loss_function', type=str, default='hinge', choices=['ns', 'hinge'], help='Adversarial loss: "ns"=non-saturating logistic (StyleGAN-style), "hinge" (BigGAN-style).')
 
         # ──────────────────────────────
         # Models (shared high-level)
