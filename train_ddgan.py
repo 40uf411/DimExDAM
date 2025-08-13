@@ -774,8 +774,8 @@ if __name__ == '__main__':
     parser.add_argument('--crops_per_image', type=int, default=512)
 
     # diffusion schedule
-    parser.add_argument('--num_timesteps', type=int, default=4)
-    parser.add_argument('--schedule', type=str, default='vp', choices=['vp', 'geometric', 'cosine'])
+    parser.add_argument('--num_timesteps', type=int, default=8)
+    parser.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'])
     parser.add_argument('--beta_min', type=float, default=0.1)
     parser.add_argument('--beta_max', type=float, default=20.0)
 
@@ -787,8 +787,8 @@ if __name__ == '__main__':
 
     # training
     parser.add_argument('--exp', default='experiment_3d_gen')
-    parser.add_argument('--lr_g', type=float, default=1.5e-4)
-    parser.add_argument('--lr_d', type=float, default=5e-5)
+    parser.add_argument('--lr_g', type=float, default=2e-4)
+    parser.add_argument('--lr_d', type=float, default=1e-5)
     parser.add_argument('--beta1', type=float, default=0.5)
     parser.add_argument('--beta2', type=float, default=0.9)
     parser.add_argument('--num_epoch', type=int, default=1200)
@@ -799,7 +799,7 @@ if __name__ == '__main__':
 
     # stability & logging
     parser.add_argument('--r1_gamma', type=float, default=10)
-    parser.add_argument('--lazy_reg', type=int, default=16)
+    parser.add_argument('--lazy_reg', type=int, default=5)
     parser.add_argument('--g_clip', type=float, default=1.0)
     parser.add_argument('--use_ema', action='store_true', default=False)
     parser.add_argument('--ema_decay', type=float, default=0.9999)
@@ -813,11 +813,11 @@ if __name__ == '__main__':
     parser.add_argument('--d_steps', type=int, default=1)
     parser.add_argument('--slices_microbatch', type=int, default=2048)
     parser.add_argument('--g_unroll_k', type=int, default=0)
-    parser.add_argument('--logit_clamp', type=float, default=None)
+    parser.add_argument('--logit_clamp', type=float, default=15)
 
     # eval
     parser.add_argument('--eval_n_vols', type=int, default=2)
-    parser.add_argument('--save_ckpt_every', type=int, default=25)
+    parser.add_argument('--save_ckpt_every', type=int, default=50)
 
     # 2-phase threshold
     parser.add_argument('--two_phase_threshold', type=float, default=None)
@@ -825,9 +825,9 @@ if __name__ == '__main__':
     # models
     parser.add_argument('--num_channels_dae', type=int, default=32, help='number of initial channels in denosing model')
     parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
-    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 1, 2, 2, 4, 4], help='channel multiplier')
+    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='channel multiplier')
     parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
-    parser.add_argument('--attn_resolutions', default=(16,), help='resolution of applying attention')
+    parser.add_argument('--attn_resolutions', default=(8,), help='resolution of applying attention')
     parser.add_argument('--dropout', type=float, default=0., help='drop-out rate')
     parser.add_argument('--resamp_with_conv', action='store_false', default=True, help='always up/down sampling with conv')
     parser.add_argument('--conditional', action='store_false', default=True, help='noise conditional')

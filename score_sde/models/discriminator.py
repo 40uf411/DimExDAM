@@ -187,7 +187,7 @@ class Discriminator_small(nn.Module):
 class Discriminator_large(nn.Module):
     """A time-dependent discriminator for large images (CelebA, LSUN)."""
 
-    def __init__(self, nc=1, ngf=32, t_emb_dim=128, act=nn.LeakyReLU(0.2)):
+    def __init__(self, nc=1, ngf=32, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True):
         super().__init__()
         # Gaussian random feature embedding layer for time
         self.act = act
@@ -211,28 +211,25 @@ class Discriminator_large(nn.Module):
         )
 
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
-        self.conv1 = DownConvBlock(
-            ngf * 2, ngf * 4, t_emb_dim=t_emb_dim * 2, downsample=True, act=act
-        )
-        self.conv2 = DownConvBlock(
-            ngf * 4, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act
-        )
-        self.conv3 = DownConvBlock(
-            ngf * 8, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act
-        )
-        self.conv4 = DownConvBlock(
-            ngf * 8, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act
-        )
-        self.conv5 = DownConvBlock(
-            ngf * 8, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act
-        )
-        self.conv6 = DownConvBlock(
-            ngf * 8, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act
-        )
+        self.conv1 = DownConvBlock(ngf * 2, ngf * 4, t_emb_dim=t_emb_dim * 2, downsample=True, act=act)
+        self.conv2 = DownConvBlock(ngf * 4, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act)
+        self.conv3 = DownConvBlock(ngf * 8, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act)
+        self.conv4 = DownConvBlock(ngf * 8, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act)
+        self.conv5 = DownConvBlock(ngf * 8, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act)
+        self.conv6 = DownConvBlock(ngf * 8, ngf * 8, t_emb_dim=t_emb_dim * 2, downsample=True, act=act)
         self.final_conv = conv2d(ngf * 8 + 1, ngf * 8, 3, padding=1)
         self.end_linear = dense(ngf * 8, 1)
         self.stddev_group = 4
         self.stddev_feat = 1
+
+        # Apply Spectral Norm if enabled
+        if use_sn_D:
+            self.apply(self._apply_spectral_norm)
+
+    def _apply_spectral_norm(self, module):
+        """Recursively apply spectral norm to all Conv2d / Linear layers."""
+        if isinstance(module, (nn.Conv2d, nn.Linear)):
+            nn.utils.spectral_norm(module)
 
     def forward(self, x, t, p, x_t):
         # print(x.shape, t.shape, p.shape, x_t.shape)
