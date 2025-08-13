@@ -1089,93 +1089,146 @@ def train(args):
 if __name__ == '__main__':
     import argparse
 
-    parser = argparse.ArgumentParser('ddgan parameters (clean 2025)')
-    parser.add_argument('--seed', type=int, default=1024)
-    parser.add_argument('--deterministic', action='store_true', default=False)
-    parser.add_argument('--resume', action='store_true', default=False)
+    def add_bool_arg(parser, name, default, help_text):
+        """
+        Creates --<name> / --no-<name> flags that set a boolean with a default.
+        Example: add_bool_arg(p, "use_sn_D", True, "Apply Spectral Norm to D.")
+        """
+        group = parser.add_mutually_exclusive_group()
+        group.add_argument(f'--{name}', dest=name, action='store_true', help=help_text + f' (default: {"on" if default else "off"})')
+        group.add_argument(f'--no-{name}', dest=name, action='store_false', help=f'Disable: {help_text}')
+        parser.set_defaults(**{name: default})
+        return group
 
-    # data
-    parser.add_argument('--image_size', type=int, default=64)
-    parser.add_argument('--num_channels', type=int, default=1)
-    parser.add_argument('--dataset', default='2d3d_gen')
-    parser.add_argument('--centered', action='store_false', default=True, help='-1,1 scale')
-    parser.add_argument('--data_paths', type=dict, default={
-        'x': ['/export/home/aaouf/workspace/images/illite_slices/slice_xy_center.tiff'],
-        'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
-        'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
-    })
-    parser.add_argument('--crops_per_image', type=int, default=512)
 
-    # diffusion schedule
-    parser.add_argument('--num_timesteps', type=int, default=8)
-    parser.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'])
-    parser.add_argument('--beta_min', type=float, default=0.1)
-    parser.add_argument('--beta_max', type=float, default=20.0)
+    def build_argparser():
+        p = argparse.ArgumentParser('DDGAN parameters (clean 2025)', formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 
-    # models
-    parser.add_argument('--ngf', type=int, default=64)
-    parser.add_argument('--t_emb_dim', type=int, default=256)
-    parser.add_argument('--nz', type=int, default=100)
-    parser.add_argument('--use_sn_D', action='store_true', default=True)
+        # ──────────────────────────────
+        # Experiment & reproducibility
+        # ──────────────────────────────
+        g = p.add_argument_group('Experiment')
+        g.add_argument('--exp', type=str, default='experiment_3d_gen', help='Experiment name; used in logging/checkpoints.')
+        g.add_argument('--seed', type=int, default=1024, help='Random seed.')
+        add_bool_arg(g, 'deterministic', False, 'Enable deterministic/cuDNN-safe ops (slower).')
+        add_bool_arg(g, 'resume', False, 'Resume from latest checkpoint in the experiment directory.')
+        add_bool_arg(g, 'verbose', True, 'Verbose logging to console.')
+        add_bool_arg(g, 'use_ema', False, 'Exponential moving average of G for sampling.')
+        g.add_argument('--ema_decay', type=float, default=0.9999, help='EMA decay for generator weights.')
 
-    # training
-    parser.add_argument('--exp', default='experiment_3d_gen')
-    parser.add_argument('--lr_g', type=float, default=2e-4)
-    parser.add_argument('--lr_d', type=float, default=5e-5)
-    parser.add_argument('--beta1', type=float, default=0.5)
-    parser.add_argument('--beta2', type=float, default=0.9)
-    parser.add_argument('--num_epoch', type=int, default=1200)
-    parser.add_argument('--batch_size', type=int, default=64)  # not used directly; real loader BS derived
-    parser.add_argument('--generated_images', type=int, default=2)
-    parser.add_argument('--no_lr_decay', action='store_true', default=False)
-    parser.add_argument('--warmup_steps', type=int, default=0)
+        # ──────────────────────────────
+        # Data I/O
+        # ──────────────────────────────
+        g = p.add_argument_group('Data')
+        g.add_argument('--dataset', type=str, default='2d3d_gen', help='Dataset name/id.')
+        g.add_argument('--image_size', type=int, default=64, help='Square crop size (pixels).')
+        g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
+        add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
+        g.add_argument('--data_paths', type=dict, default={
+            'x': ['/export/home/aaouf/workspace/images/illite_slices/slice_xy_center.tiff'],
+            'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
+            'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
+        }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
+        g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
 
-    # stability & logging
-    parser.add_argument('--r1_gamma', type=float, default=10)
-    parser.add_argument('--lazy_reg', type=int, default=5)
-    parser.add_argument('--g_clip', type=float, default=1.0)
-    parser.add_argument('--use_ema', action='store_true', default=False)
-    parser.add_argument('--ema_decay', type=float, default=0.9999)
-    parser.add_argument('--verbose', action='store_true', default=True)
-    parser.add_argument('--use_diffaug', action='store_true', default=False)
+        # ──────────────────────────────
+        # Diffusion / schedule / GAN loss
+        # ──────────────────────────────
+        g = p.add_argument_group('Diffusion & Loss')
+        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
+        g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Noise schedule.')
+        g.add_argument('--beta_min', type=float, default=0.1, help='β_min (used by VP/geometric schedules).')
+        g.add_argument('--beta_max', type=float, default=20.0, help='β_max (used by VP/geometric schedules).')
+        g.add_argument('--loss_function', type=str, default='hinge', choices=['ns', 'hinge'],
+                    help='Adversarial loss: "ns"=non-saturating logistic (StyleGAN-style), "hinge" (BigGAN-style).')
 
-    # slicing / time
-    parser.add_argument('--num_slices_per_direction', type=int, default=8)
-    parser.add_argument('--slice_sampling_strategy', type=str, default='stratified', choices=['random', 'uniform', 'stratified'])
-    parser.add_argument('--t_subsample', type=int, default=1)
-    parser.add_argument('--d_steps', type=int, default=1)
-    parser.add_argument('--slices_microbatch', type=int, default=2048)
-    parser.add_argument('--g_unroll_k', type=int, default=0)
-    parser.add_argument('--logit_clamp', type=float, default=12)
+        # ──────────────────────────────
+        # Models (shared high-level)
+        # ──────────────────────────────
+        g = p.add_argument_group('Model (shared)')
+        g.add_argument('--ngf', type=int, default=64, help='Base channel multiplier (used by both G and D if ngf_D not provided).')
+        g.add_argument('--t_emb_dim', type=int, default=256, help='Time-embedding dimension.')
+        g.add_argument('--nz', type=int, default=100, help='Latent z dimensionality.')
+        add_bool_arg(g, 'use_sn_D', True, 'Apply Spectral Normalization to **all** Conv/Linear layers in D.')
 
-    # eval
-    parser.add_argument('--eval_n_vols', type=int, default=2)
-    parser.add_argument('--save_ckpt_every', type=int, default=50)
+        # (Optional but recommended) separate capacity for D
+        g.add_argument('--ngf_D', type=int, default=None, help='If set, overrides D capacity (else uses --ngf).')
 
-    # 2-phase threshold
-    parser.add_argument('--two_phase_threshold', type=float, default=None)
+        # ──────────────────────────────
+        # Optimizer & schedule
+        # ──────────────────────────────
+        g = p.add_argument_group('Optimization')
+        g.add_argument('--lr_g', type=float, default=2e-4, help='Generator learning rate.')
+        g.add_argument('--lr_d', type=float, default=5e-5, help='Discriminator learning rate (TTUR).')
+        g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
+        g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
+        g.add_argument('--num_epoch', type=int, default=1200, help='Max epochs.')
+        g.add_argument('--batch_size', type=int, default=64, help='(Nominal) batch size; actual slice loader derives its own.')
+        g.add_argument('--generated_images', type=int, default=2, help='#volumes generated per G step for D-fake.')
+        add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
+        g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
 
-    # models
-    parser.add_argument('--num_channels_dae', type=int, default=32, help='number of initial channels in denosing model')
-    parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
-    parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='channel multiplier')
-    parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
-    parser.add_argument('--attn_resolutions', default=(16,), help='resolution of applying attention')
-    parser.add_argument('--dropout', type=float, default=0., help='drop-out rate')
-    parser.add_argument('--resamp_with_conv', action='store_false', default=True, help='always up/down sampling with conv')
-    parser.add_argument('--conditional', action='store_false', default=True, help='noise conditional')
-    parser.add_argument('--fir', action='store_false', default=False, help='FIR')
-    parser.add_argument('--fir_kernel', default=[1, 3, 3, 1], help='FIR kernel')
-    parser.add_argument('--skip_rescale', action='store_false', default=True, help='skip rescale')
-    parser.add_argument('--resblock_type', default='biggan', help='type of resnet block, choice in biggan and ddpm')
-    parser.add_argument('--progressive', type=str, default='none', choices=['none', 'output_skip', 'residual'], help='progressive type for output')
-    parser.add_argument('--progressive_input', type=str, default='residual', choices=['none', 'input_skip', 'residual'], help='progressive type for input')
-    parser.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'], help='progressive combine method.')
-    parser.add_argument('--use_checkpoint', action='store_true', default=True, help='use checkpointing to save memory')
-    parser.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='type of time embedding')
-    parser.add_argument('--fourier_scale', type=float, default=16., help='scale of fourier transform')
-    parser.add_argument('--not_use_tanh', action='store_true',default=False)
-    parser.add_argument('--z_emb_dim', type=int, default=128)
+        # ──────────────────────────────
+        # Regularization, stability & augmentation
+        # ──────────────────────────────
+        g = p.add_argument_group('Stability & Augment')
+        g.add_argument('--r1_gamma', type=float, default=10, help='R1 penalty strength on real images (zero-centered grad penalty).')
+        g.add_argument('--lazy_reg', type=int, default=5, help='Apply R1 every N D steps (lazy regularization).')
+        g.add_argument('--g_clip', type=float, default=1.0, help='Global grad-norm clip for G (0 or <0 to disable).')
+        add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (e.g., flips/transpose) applied symmetrically to real/fake in D.')
+        g.add_argument('--logit_clamp', type=float, default=12, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
-    args = parser.parse_args()
+        # ──────────────────────────────
+        # 3D slicing & time conditioning
+        # ──────────────────────────────
+        g = p.add_argument_group('Slicing / Time')
+        g.add_argument('--num_slices_per_direction', type=int, default=8, help='#slices drawn along each axis per volume.')
+        g.add_argument('--slice_sampling_strategy', type=str, default='stratified',
+                    choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
+        g.add_argument('--t_subsample', type=int, default=1, help='Stride for t during the D-fake/D-real sweeps (1 means all t).')
+        g.add_argument('--d_steps', type=int, default=1, help='#D updates per iteration.')
+        g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
+        g.add_argument('--g_unroll_k', type=int, default=0, help='Unrolled G steps inside D update (0=disabled).')
+
+        # ──────────────────────────────
+        # Evaluation / checkpoints
+        # ──────────────────────────────
+        g = p.add_argument_group('Evaluation & Checkpoints')
+        g.add_argument('--eval_n_vols', type=int, default=2, help='#volumes to generate for eval metrics/plots.')
+        g.add_argument('--save_ckpt_every', type=int, default=50, help='Checkpoint saving interval (epochs).')
+
+        # ──────────────────────────────
+        # Two-phase thresholding (optional)
+        # ──────────────────────────────
+        g = p.add_argument_group('Optional: Two-phase thresholding')
+        g.add_argument('--two_phase_threshold', type=float, default=None, help='If set, apply postprocess 2-phase threshold at this value for logging (does not affect training).')
+
+        # ──────────────────────────────
+        # Generator / denoiser architecture (advanced)
+        # ──────────────────────────────
+        g = p.add_argument_group('Architecture (advanced)')
+        g.add_argument('--num_channels_dae', type=int, default=32, help='Initial channels in denoising backbone.')
+        g.add_argument('--n_mlp', type=int, default=3, help='MLP layers for z conditioning.')
+        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='Per-stage channel multipliers.')
+        g.add_argument('--num_res_blocks', type=int, default=2, help='ResNet blocks per resolution stage.')
+        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='Resolutions (in px) with self-attention.')
+        g.add_argument('--dropout', type=float, default=0.0, help='Dropout rate in ResNet blocks.')
+        add_bool_arg(g, 'resamp_with_conv', True, 'Use conv-based up/downsampling (instead of nearest/bilinear).')
+        add_bool_arg(g, 'conditional', True, 'Enable noise/time conditioning.')
+        add_bool_arg(g, 'fir', False, 'Use FIR up/downsampling kernels.')
+        g.add_argument('--fir_kernel', nargs='+', type=int, default=[1, 3, 3, 1], help='FIR kernel coefficients, if --fir.')
+        add_bool_arg(g, 'skip_rescale', True, 'Skip-rescale trick for residual blocks.')
+        g.add_argument('--resblock_type', type=str, default='biggan', choices=['biggan', 'ddpm'], help='Residual block style.')
+        g.add_argument('--progressive', type=str, default='none', choices=['none', 'output_skip', 'residual'], help='Progressive output type.')
+        g.add_argument('--progressive_input', type=str, default='residual', choices=['none', 'input_skip', 'residual'], help='Progressive input type.')
+        g.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'], help='How to combine progressive paths.')
+        add_bool_arg(g, 'use_checkpoint', True, 'Use gradient checkpointing to save memory.')
+        g.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='Time embedding type.')
+        g.add_argument('--fourier_scale', type=float, default=16.0, help='Fourier embedding scale (if --embedding_type fourier).')
+        add_bool_arg(g, 'not_use_tanh', False, 'REMOVE final tanh in G (linear output); clamp only when saving.')
+        g.add_argument('--z_emb_dim', type=int, default=128, help='Dimensionality of z embedding for conditioning.')
+
+        return p
+
+    args = build_argparser().parse_args()
     train(args)
