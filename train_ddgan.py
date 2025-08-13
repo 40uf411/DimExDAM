@@ -896,7 +896,7 @@ def train(args):
                         if args.loss_function == "sn":
                             d_loss_real = F.softplus(-logits).mean()
                         elif args.loss_function == "hinge":
-                            d_loss_real = F.relu(1.0 - logits_real).mean()
+                            d_loss_real = F.relu(1.0 - logits).mean()
                         else:
                             raise ValueError(f"Unknown loss function: {args.loss_function}")
                         d_loss_real_accum = d_loss_real_accum + d_loss_real
