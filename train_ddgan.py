@@ -52,6 +52,9 @@ from torch.amp import autocast
 from torch.amp.grad_scaler import GradScaler
 from tqdm.auto import tqdm
 import torchvision
+import matplotlib.pyplot as plt
+import porespy as ps
+
 
 # -------------------------------
 # Project imports (expected available)
@@ -333,6 +336,324 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path: str, netG: n
                 except Exception:
                     pass
 
+
+@torch.no_grad()
+def structural_descriptors_compare(
+    real_imgs: torch.Tensor,          # (N, H, H), values in [-1, 1]
+    fake_vols: torch.Tensor,          # (M, H, H, H), values in [-1, 1]
+    threshold: float = 0.0,           # binarization threshold in original range [-1, 1]
+    vol_axis: int = 0,                # 0 => slice along x-axis (YZ planes)
+    max_slices_per_volume = None,     # optionally subsample slices per volume
+    show_shaded_std = True,
+    chord_bins = np.arange(1, 64),    # bins for chord length distribution
+    lineal_bins = 100,                # bins for lineal path distribution
+    psd_bins = 10,                    # bins for pore size distribution
+    tpc_bins = 100,                   # bins for two-point correlation
+    **ps_kwargs                       # forwarded to porespy functions
+):
+    """
+    Computes multiple structural descriptors for real 2D images and x-slices of 3D generated volumes,
+    then displays all comparisons in a 2x2 subplot figure with KL, JS, and WD divergences for each.
+    """
+    # --- Move to CPU numpy ---
+    real_np = real_imgs.detach().to("cpu").numpy()  # (N, H, H)
+    fake_np = fake_vols.detach().to("cpu").numpy()  # (M, H, H, H)
+    
+    if real_np.ndim != 3:
+        raise ValueError(f"real_imgs must be (N,H,H); got {real_np.shape}")
+    if fake_np.ndim != 4:
+        raise ValueError(f"fake_vols must be (M,H,H,H); got {fake_np.shape}")
+    
+    N, Hr, Wr = real_np.shape
+    M, Dx, Hy, Hz = fake_np.shape
+    
+    # --- Build 2D slice stack from 3D fakes along the chosen axis ---
+    spatial_sizes = [Dx, Hy, Hz]
+    axis_size = spatial_sizes[vol_axis]
+    
+    if max_slices_per_volume is None:
+        max_slices_per_volume = min(N, axis_size)  # Match real image count or axis size
+    
+    if max_slices_per_volume >= axis_size:
+        slice_indices = np.arange(axis_size)
+    else:
+        slice_indices = np.linspace(0, axis_size - 1, num=max_slices_per_volume, dtype=int)
+    
+    fake_slices = []
+    for m in range(M):
+        for i in slice_indices:
+            if vol_axis == 0:
+                sl = fake_np[m, i, :, :]
+            elif vol_axis == 1:
+                sl = fake_np[m, :, i, :]
+            else:
+                sl = fake_np[m, :, :, i]
+            fake_slices.append(sl)
+    
+    fake_slices = np.stack(fake_slices, axis=0)  # (M * K, H, H)
+    
+    # --- Binarize: intensities [-1,1] -> boolean using threshold ---
+    real_bin = real_np > threshold
+    fake_bin = fake_slices > threshold
+
+    # --- Helper functions for divergences ---
+    def _align_and_normalize(x1, y1, x2, y2, eps=1e-12):
+        """
+        Align two 1D curves onto a common x-grid and normalize y to probability distributions.
+        Handles non-identical x by interpolating both onto a shared linspace over the overlap.
+        Negative/NaN/Inf values are made safe, and eps smoothing avoids log(0).
+        """
+        x1 = np.asarray(x1, dtype=float)
+        x2 = np.asarray(x2, dtype=float)
+        y1 = np.asarray(y1, dtype=float)
+        y2 = np.asarray(y2, dtype=float)
+
+        # Make finite and non-negative
+        y1 = np.nan_to_num(y1, nan=0.0, posinf=0.0, neginf=0.0)
+        y2 = np.nan_to_num(y2, nan=0.0, posinf=0.0, neginf=0.0)
+        y1 = np.clip(y1, 0.0, None)
+        y2 = np.clip(y2, 0.0, None)
+
+        if np.allclose(x1, x2) and len(x1) == len(y1) == len(y2):
+            x_common = x1.copy()
+            p = y1.copy()
+            q = y2.copy()
+        else:
+            xmin = max(np.min(x1), np.min(x2))
+            xmax = min(np.max(x1), np.max(x2))
+            if not np.isfinite(xmin) or not np.isfinite(xmax) or xmax <= xmin:
+                # Fallback: trim to min length, ignore x
+                L = min(len(y1), len(y2))
+                x_common = np.arange(L, dtype=float)
+                p = y1[:L]
+                q = y2[:L]
+            else:
+                L = min(len(y1), len(y2))
+                L = max(L, 2)  # need at least two points for WD dx
+                x_common = np.linspace(xmin, xmax, num=L)
+                p = np.interp(x_common, x1, y1, left=0.0, right=0.0)
+                q = np.interp(x_common, x2, y2, left=0.0, right=0.0)
+
+        # Smoothing + normalization
+        p = p + eps
+        q = q + eps
+        psum = p.sum()
+        qsum = q.sum()
+        if psum <= 0 or qsum <= 0:
+            # Degenerate; avoid division by zero
+            p = np.full_like(p, 1.0 / len(p))
+            q = np.full_like(q, 1.0 / len(q))
+        else:
+            p = p / psum
+            q = q / qsum
+        return x_common, p, q
+
+    def _kl_divergence(p, q):
+        """KL(P||Q) in nats."""
+        return float(np.sum(p * np.log(p / q)))
+
+    def _js_divergence_bits(p, q):
+        """JS divergence in bits (range [0,1] for base-2)."""
+        m = 0.5 * (p + q)
+        return float(0.5 * (np.sum(p * np.log2(p / m)) + np.sum(q * np.log2(q / m))))
+
+    def _wasserstein_1d(x, p, q):
+        """
+        1D Wasserstein-1 (Earth Mover's Distance) between discrete distributions p, q over positions x.
+        Uses the integral of |CDF_p - CDF_q| over x via left Riemann sum over intervals.
+        """
+        idx = np.argsort(x)
+        x = x[idx]
+        p = p[idx]
+        q = q[idx]
+        Fp = np.cumsum(p)
+        Fq = np.cumsum(q)
+        dx = np.diff(x)
+        if len(dx) == 0:
+            return 0.0
+        return float(np.sum(np.abs(Fp[:-1] - Fq[:-1]) * dx))
+
+    # --- Helper function to compute descriptor statistics ---
+    def compute_descriptor_stats(images_bool: np.ndarray, descriptor_func):
+        """Compute descriptor for each 2D image, return statistics."""
+        x_values = []
+        y_values = []
+        
+        for im in images_bool:
+            try:
+                data = descriptor_func(im)
+                if hasattr(data, 'L') and hasattr(data, 'pdf'):
+                    # Chord length distribution returns L and pdf
+                    x_values.append(np.asarray(data.L))
+                    y_values.append(np.asarray(data.pdf))
+                elif hasattr(data, 'bin_centers') and hasattr(data, 'pdf'):
+                    # Lineal path distribution returns bin_centers and pdf
+                    x_values.append(np.asarray(data.bin_centers))
+                    y_values.append(np.asarray(data.pdf))
+                elif hasattr(data, 'bin_centers') and hasattr(data, 'frequency'):
+                    # Pore size distribution returns bin_centers and frequency
+                    x_values.append(np.asarray(data.bin_centers))
+                    y_values.append(np.asarray(data.frequency))
+                elif hasattr(data, 'distance') and hasattr(data, 'correlation'):
+                    # Two-point correlation returns distance and correlation
+                    x_values.append(np.asarray(data.distance))
+                    y_values.append(np.asarray(data.correlation))
+                elif isinstance(data, np.ndarray):
+                    # For simple array returns
+                    x_values.append(np.arange(len(data)))
+                    y_values.append(data)
+                else:
+                    print(f"Warning: Unknown data structure: {type(data)}, attributes: {dir(data)}")
+                    continue
+                    
+            except Exception as e:
+                print(f"Warning: Failed to compute descriptor for one image: {e}")
+                continue
+        
+        if not x_values or not y_values:
+            return None, None, None
+        
+        # Use the first x-axis as reference (they should all be the same)
+        x_ref = x_values[0]
+        
+        # Stack y-values and compute statistics
+        # Ensure all y-values have the same length
+        min_len = min(len(y) for y in y_values)
+        y_values_trimmed = [y[:min_len] for y in y_values]
+        x_ref = x_ref[:min_len]
+        
+        y_stack = np.stack(y_values_trimmed, axis=0)
+        return x_ref, y_stack.mean(axis=0), y_stack.std(axis=0)
+    
+    # --- Define descriptor functions ---
+    def chord_length_func(im):
+        return ps.metrics.chord_length_distribution(im=im, bins=chord_bins, **ps_kwargs)
+    
+    def lineal_path_func(im):
+        return ps.metrics.lineal_path_distribution(im, bins=lineal_bins)
+    
+    def pore_size_func(im):
+        return ps.metrics.pore_size_distribution(im=im, bins=psd_bins, log=True, **ps_kwargs)
+    
+    def two_point_func(im):
+        return ps.metrics.two_point_correlation(im, bins=tpc_bins)
+    
+    # --- Compute all descriptors ---
+    print("Computing chord length distributions...")
+    chord_real = compute_descriptor_stats(real_bin, chord_length_func)
+    chord_fake = compute_descriptor_stats(fake_bin, chord_length_func)
+    
+    print("Computing lineal path distributions...")
+    lineal_real = compute_descriptor_stats(real_bin, lineal_path_func)
+    lineal_fake = compute_descriptor_stats(fake_bin, lineal_path_func)
+    
+    print("Computing pore size distributions...")
+    psd_real = compute_descriptor_stats(real_bin, pore_size_func)
+    psd_fake = compute_descriptor_stats(fake_bin, pore_size_func)
+    
+    print("Computing two-point correlations...")
+    tpc_real = compute_descriptor_stats(real_bin, two_point_func)
+    tpc_fake = compute_descriptor_stats(fake_bin, two_point_func)
+    
+    # --- Create 2x2 subplot figure ---
+    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+    fig.suptitle('Structural Descriptors: Real vs Generated', fontsize=16, fontweight='bold')
+    
+    # Helper function to plot descriptor AND compute divergences
+    def plot_descriptor(ax, real_data, fake_data, title, xlabel, ylabel, xlim_fraction=0.5):
+        if real_data[0] is None or fake_data[0] is None:
+            ax.text(0.5, 0.5, f'{title}\nData computation failed', 
+                   ha='center', va='center', transform=ax.transAxes)
+            return None
+            
+        x_real, y_real_mean, y_real_std = real_data
+        x_fake, y_fake_mean, y_fake_std = fake_data
+        
+        # Truncate to show part for better visualization
+        n_real = len(y_real_mean) // 2 if xlim_fraction == 0.5 else int(len(y_real_mean) * xlim_fraction)
+        n_fake = len(y_fake_mean) // 2 if xlim_fraction == 0.5 else int(len(y_fake_mean) * xlim_fraction)
+        n_real = max(n_real, 2)
+        n_fake = max(n_fake, 2)
+
+        x_r = x_real[:n_real]
+        y_r_mean = y_real_mean[:n_real]
+        y_r_std  = y_real_std[:n_real]
+        x_f = x_fake[:n_fake]
+        y_f_mean = y_fake_mean[:n_fake]
+        y_f_std  = y_fake_std[:n_fake]
+
+        # Compute divergences on aligned & normalized curves
+        x_c, p, q = _align_and_normalize(x_r, y_r_mean, x_f, y_f_mean)
+        kl = _kl_divergence(p, q)                 # nats
+        js = _js_divergence_bits(p, q)            # bits
+        wd = _wasserstein_1d(x_c, p, q)           # same units as x-axis
+
+        # Plot curves (using original, not resampled)
+        ax.plot(x_r, y_r_mean, 'b-', label=f'Real (N={real_bin.shape[0]})', linewidth=2)
+        if show_shaded_std:
+            ax.fill_between(x_r, y_r_mean - y_r_std, y_r_mean + y_r_std, alpha=0.2, color='blue')
+        
+        ax.plot(x_f, y_f_mean, 'r-', label=f'Generated (K={fake_bin.shape[0]})', linewidth=2)
+        if show_shaded_std:
+            ax.fill_between(x_f, y_f_mean - y_f_std, y_f_mean + y_f_std, alpha=0.2, color='red')
+        
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(ylabel)
+        ax.set_title(f"{title}\nKL={kl:.3g} nats | JS={js:.3g} bits | WD={wd:.3g}", fontweight='bold')
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+
+        return {"KL_nats": kl, "JS_bits": js, "WD": wd}
+    
+    # --- Plot all descriptors & collect divergences ---
+    div_chord = plot_descriptor(axes[0, 0], chord_real, chord_fake, 
+                   'Chord Length Distribution', 'Chord Length (pixels)', 'PDF')
+    
+    div_lineal = plot_descriptor(axes[0, 1], lineal_real, lineal_fake, 
+                   'Lineal Path Distribution', 'Path Length (pixels)', 'PDF')
+    
+    div_psd = plot_descriptor(axes[1, 0], psd_real, psd_fake, 
+                   'Pore Size Distribution', 'Pore Size (pixels)', 'PDF', xlim_fraction=1.0)
+    
+    div_tpc = plot_descriptor(axes[1, 1], tpc_real, tpc_fake, 
+                   'Two-Point Correlation', 'Distance (pixels)', 'Correlation', xlim_fraction=0.3)
+    
+    plt.tight_layout()
+    
+    # Return comprehensive statistics
+    return {
+        "chord_length": {
+            "real": {"x": chord_real[0], "mean": chord_real[1], "std": chord_real[2]},
+            "fake": {"x": chord_fake[0], "mean": chord_fake[1], "std": chord_fake[2]},
+            "divergences": div_chord
+        },
+        "lineal_path": {
+            "real": {"x": lineal_real[0], "mean": lineal_real[1], "std": lineal_real[2]},
+            "fake": {"x": lineal_fake[0], "mean": lineal_fake[1], "std": lineal_fake[2]},
+            "divergences": div_lineal
+        },
+        "pore_size": {
+            "real": {"x": psd_real[0], "mean": psd_real[1], "std": psd_real[2]},
+            "fake": {"x": psd_fake[0], "mean": psd_fake[1], "std": psd_fake[2]},
+            "divergences": div_psd
+        },
+        "two_point_correlation": {
+            "real": {"x": tpc_real[0], "mean": tpc_real[1], "std": tpc_real[2]},
+            "fake": {"x": tpc_fake[0], "mean": tpc_fake[1], "std": tpc_fake[2]},
+            "divergences": div_tpc
+        },
+        "metadata": {
+            "real_count": int(real_bin.shape[0]),
+            "fake_count": int(fake_bin.shape[0]),
+            "threshold": threshold,
+            "vol_axis": vol_axis
+        },
+        "fig": fig,
+        "axes": axes
+    }
+
+
+
 # ===============================================================
 # Training
 # ===============================================================
@@ -453,7 +774,6 @@ def train(args):
                 sigma_b = (mu_t * omega - mu)**2 / (omega * (1 - omega)).clamp_min(1e-8)
                 idx = torch.argmax(sigma_b).item()
                 two_phase_threshold = ((idx + 0.5) / nb) * 2.0 - 1.0
-        experiment.log_metric("two_phase_threshold", float(two_phase_threshold), step=0)
 
     # Real-time binary mask utilities
     @torch.no_grad()
@@ -727,11 +1047,24 @@ def train(args):
                     except StopIteration: break
                     vals.append(_porosity_2d(imgs))
                 return torch.cat(vals, dim=0) if vals else torch.empty(0, device=device)
-            por_real = torch.cat([_gather_real_por(x_loader), _gather_real_por(y_loader), _gather_real_por(z_loader)], dim=0)
+            real_images_x, real_images_y, real_images_z = _gather_real_por(x_loader), _gather_real_por(y_loader), _gather_real_por(z_loader)
+            # in a grid of 3 rows plot the real images in a grid with very compact layout, no captions, no title
+            fig, axs = plt.subplots(3, 1, figsize=(5, 15), gridspec_kw={'hspace': 0.1})
+            for ax, real_images in zip(axs, [real_images_x, real_images_y, real_images_z]):
+                ax.imshow(real_images[0, 0], cmap='gray', vmin=-1, vmax=1)
+                ax.axis('off')
+            plt.savefig(os.path.join(exp_path, f'real_images_{epoch}.png'), dpi=300, bbox_inches='tight')
+            plt.close(fig)
+            experiment.log_image(os.path.join(exp_path, f'real_images_{epoch}.png'), name=f'real_images_{epoch}')
+            por_real = torch.cat([real_images_x, real_images_y, real_images_z], dim=0)
             if por_real.numel():
                 experiment.log_metric("porosity_real_mean", float(por_real.mean().item()), step=epoch)
                 experiment.log_metric("porosity_real_std", float(por_real.std(unbiased=False).item()), step=epoch)
-
+            # two point correlation function using porsepy
+            fig = structural_descriptors_compare(real_images_x, gen_vols, threshold=0.0, vol_axis=0, max_slices_per_volume=None, show_shaded_std=True)['fig']
+            fig.savefig(os.path.join(exp_path, f'structural_descriptors_{epoch}.png'), dpi=300, bbox_inches='tight')
+            plt.close(fig)
+            experiment.log_image(os.path.join(exp_path, f'structural_descriptors_{epoch}.png'), name=f'structural_descriptors_{epoch}')
         if epoch % args.save_ckpt_every == 0:
             ckpt = {
                 'epoch': epoch + 1,
