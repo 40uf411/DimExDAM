@@ -230,9 +230,9 @@ def get_models(args, device: torch.device):
     netG = NCSNpp(args).to(device)
     act = nn.LeakyReLU(0.2)
     if args.image_size < 64:
-        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
+        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D)
     else:
-        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act)
+        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D)
     netD = netD.to(device)
 
     optG = optim.Adam(netG.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_g', 0.0))
@@ -788,7 +788,7 @@ if __name__ == '__main__':
     # training
     parser.add_argument('--exp', default='experiment_3d_gen')
     parser.add_argument('--lr_g', type=float, default=2e-4)
-    parser.add_argument('--lr_d', type=float, default=1e-5)
+    parser.add_argument('--lr_d', type=float, default=5e-5)
     parser.add_argument('--beta1', type=float, default=0.5)
     parser.add_argument('--beta2', type=float, default=0.9)
     parser.add_argument('--num_epoch', type=int, default=1200)
@@ -813,7 +813,7 @@ if __name__ == '__main__':
     parser.add_argument('--d_steps', type=int, default=1)
     parser.add_argument('--slices_microbatch', type=int, default=2048)
     parser.add_argument('--g_unroll_k', type=int, default=0)
-    parser.add_argument('--logit_clamp', type=float, default=15)
+    parser.add_argument('--logit_clamp', type=float, default=12)
 
     # eval
     parser.add_argument('--eval_n_vols', type=int, default=2)
@@ -827,7 +827,7 @@ if __name__ == '__main__':
     parser.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
     parser.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='channel multiplier')
     parser.add_argument('--num_res_blocks', type=int, default=2, help='number of resnet blocks per scale')
-    parser.add_argument('--attn_resolutions', default=(8,), help='resolution of applying attention')
+    parser.add_argument('--attn_resolutions', default=(16,), help='resolution of applying attention')
     parser.add_argument('--dropout', type=float, default=0., help='drop-out rate')
     parser.add_argument('--resamp_with_conv', action='store_false', default=True, help='always up/down sampling with conv')
     parser.add_argument('--conditional', action='store_false', default=True, help='noise conditional')
@@ -838,7 +838,7 @@ if __name__ == '__main__':
     parser.add_argument('--progressive', type=str, default='none', choices=['none', 'output_skip', 'residual'], help='progressive type for output')
     parser.add_argument('--progressive_input', type=str, default='residual', choices=['none', 'input_skip', 'residual'], help='progressive type for input')
     parser.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'], help='progressive combine method.')
-    parser.add_argument('--use_checkpoint', action='store_true', default=False, help='use checkpointing to save memory')
+    parser.add_argument('--use_checkpoint', action='store_true', default=True, help='use checkpointing to save memory')
     parser.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='type of time embedding')
     parser.add_argument('--fourier_scale', type=float, default=16., help='scale of fourier transform')
     parser.add_argument('--not_use_tanh', action='store_true',default=False)

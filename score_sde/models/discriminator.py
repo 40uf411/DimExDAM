@@ -114,7 +114,7 @@ class DownConvBlock(nn.Module):
 class Discriminator_small(nn.Module):
     """A time-dependent discriminator for small images (CIFAR10, StackMNIST)."""
 
-    def __init__(self, nc=3, ngf=64, t_emb_dim=128, act=nn.LeakyReLU(0.2)):
+    def __init__(self, nc=3, ngf=64, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True):
         super().__init__()
         # Gaussian random feature embedding layer for time
         self.act = act
@@ -155,6 +155,14 @@ class Discriminator_small(nn.Module):
 
         self.stddev_group = 4
         self.stddev_feat = 1
+        # Apply Spectral Norm if enabled
+        if use_sn_D:
+            self.apply(self._apply_spectral_norm)
+
+    def _apply_spectral_norm(self, module):
+        """Recursively apply spectral norm to all Conv2d / Linear layers."""
+        if isinstance(module, (nn.Conv2d, nn.Linear)):
+            nn.utils.spectral_norm(module)
 
     def forward(self, x, t, p, x_t):
         t_embed = self.act(self.t_embed(t))
