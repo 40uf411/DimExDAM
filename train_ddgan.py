@@ -1159,7 +1159,7 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Data')
         g.add_argument('--dataset', type=str, default='2d3d_gen', help='Dataset name/id.')
-        g.add_argument('--image_size', type=int, default=32, help='Square crop size (pixels).')
+        g.add_argument('--image_size', type=int, default=64, help='Square crop size (pixels).')
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
@@ -1167,13 +1167,13 @@ if __name__ == '__main__':
             'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
             'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
         }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
-        g.add_argument('--crops_per_image', type=int, default=64, help='Random crops per source image per epoch (per axis).')
+        g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
 
         # ──────────────────────────────
         # Diffusion / schedule / GAN loss
         # ──────────────────────────────
         g = p.add_argument_group('Diffusion & Loss')
-        g.add_argument('--num_timesteps', type=int, default=2, help='Number of diffusion steps (T).')
+        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
         g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Noise schedule.')
         g.add_argument('--beta_min', type=float, default=0.1, help='β_min (used by VP/geometric schedules).')
         g.add_argument('--beta_max', type=float, default=20.0, help='β_max (used by VP/geometric schedules).')
@@ -1197,8 +1197,8 @@ if __name__ == '__main__':
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max epochs.')
-        g.add_argument('--batch_size', type=int, default=32, help='(Nominal) batch size; actual slice loader derives its own.')
-        g.add_argument('--generated_images', type=int, default=1, help='#volumes generated per G step for D-fake.')
+        g.add_argument('--batch_size', type=int, default=64, help='(Nominal) batch size; actual slice loader derives its own.')
+        g.add_argument('--generated_images', type=int, default=2, help='#volumes generated per G step for D-fake.')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
 
@@ -1206,8 +1206,8 @@ if __name__ == '__main__':
         # Regularization, stability & augmentation
         # ──────────────────────────────
         g = p.add_argument_group('Stability & Augment')
-        g.add_argument('--r1_gamma', type=float, default=10, help='R1 penalty strength on real images (zero-centered grad penalty).')
-        g.add_argument('--lazy_reg', type=int, default=5, help='Apply R1 every N D steps (lazy regularization).')
+        g.add_argument('--r1_gamma', type=float, default=16, help='R1 penalty strength on real images (zero-centered grad penalty).')
+        g.add_argument('--lazy_reg', type=int, default=10, help='Apply R1 every N D steps (lazy regularization).')
         g.add_argument('--g_clip', type=float, default=1.0, help='Global grad-norm clip for G (0 or <0 to disable).')
         add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (e.g., flips/transpose) applied symmetrically to real/fake in D.')
         g.add_argument('--logit_clamp', type=float, default=12, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
@@ -1229,7 +1229,7 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Evaluation & Checkpoints')
         g.add_argument('--eval_n_vols', type=int, default=2, help='#volumes to generate for eval metrics/plots.')
-        g.add_argument('--save_ckpt_every', type=int, default=50, help='Checkpoint saving interval (epochs).')
+        g.add_argument('--save_ckpt_every', type=int, default=100, help='Checkpoint saving interval (epochs).')
 
         # ──────────────────────────────
         # Two-phase thresholding (optional)
