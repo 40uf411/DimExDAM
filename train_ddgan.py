@@ -1086,7 +1086,7 @@ def train(args):
                     except StopIteration: break
                     vals.append(_porosity_2d(imgs))
                 return torch.cat(vals, dim=0) if vals else torch.empty(0, device=device)
-            por_real = torch.cat([next(iter(x_loader)), _gather_real_por(y_loader), _gather_real_por(z_loader)], dim=0)
+            por_real = torch.cat([_gather_real_por(y_loader), _gather_real_por(y_loader), _gather_real_por(z_loader)], dim=0)
             if por_real.numel():
                 experiment.log_metric("porosity_real_mean", float(por_real.mean().item()), step=epoch)
                 experiment.log_metric("porosity_real_std", float(por_real.std(unbiased=False).item()), step=epoch)
