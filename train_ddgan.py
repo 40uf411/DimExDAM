@@ -397,9 +397,7 @@ def structural_descriptors_compare(
     spatial_sizes = [Dx, Hy, Hz]
     axis_size = spatial_sizes[vol_axis]
     
-    if max_slices_per_volume is None:
-        max_slices_per_volume = min(N, axis_size)  # Match real image count or axis size
-    
+
     if max_slices_per_volume >= axis_size:
         slice_indices = np.arange(axis_size)
     else:
@@ -582,7 +580,7 @@ def structural_descriptors_compare(
     fig.suptitle('Structural Descriptors: Real vs Generated', fontsize=16, fontweight='bold')
     
     # Helper function to plot descriptor AND compute divergences
-    def plot_descriptor(ax, real_data, fake_data, title, xlabel, ylabel, xlim_fraction=0.5):
+    def plot_descriptor(ax, real_data, fake_data, title, xlabel, ylabel, xlim_fraction=1.0):
         if real_data[0] is None or fake_data[0] is None:
             ax.text(0.5, 0.5, f'{title}\nData computation failed', 
                    ha='center', va='center', transform=ax.transAxes)
@@ -638,7 +636,7 @@ def structural_descriptors_compare(
                    'Pore Size Distribution', 'Pore Size (pixels)', 'PDF', xlim_fraction=1.0)
     
     div_tpc = plot_descriptor(axes[1, 1], tpc_real, tpc_fake, 
-                   'Two-Point Correlation', 'Distance (pixels)', 'Correlation', xlim_fraction=0.3)
+                   'Two-Point Correlation', 'Distance (pixels)', 'Correlation', xlim_fraction=1.0)
     
     plt.tight_layout()
     
@@ -1087,7 +1085,7 @@ def train(args):
             # save plots of real samples preview on all directions
             save_preview_images(experiment, make_loader(x_dataset), make_loader(y_dataset), make_loader(z_dataset), exp_path, epoch)
             # two point correlation function using porsepy
-            structural_descriptors_compare(next(x_iter), gen_vols, threshold=0.0, vol_axis=0, max_slices_per_volume=None, show_shaded_std=True, experiment=experiment, exp_path=exp_path, epoch=epoch)
+            structural_descriptors_compare(next(x_iter), gen_vols, experiment=experiment, exp_path=exp_path, epoch=epoch, max_slices_per_volume=args.batch_size)
             # porosity
             def _gather_real_por(loader, take_batches=1):
                 vals = []; it = iter(loader)
