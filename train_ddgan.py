@@ -358,6 +358,10 @@ def structural_descriptors_compare(
     # --- Move to CPU numpy ---
     real_np = real_imgs.detach().to("cpu").numpy()  # (N, H, H)
     fake_np = fake_vols.detach().to("cpu").numpy()  # (M, H, H, H)
+
+    # remove extra dims
+    real_np = real_np.squeeze(1)
+    fake_np = fake_np.squeeze(1)
     
     if real_np.ndim != 3:
         raise ValueError(f"real_imgs must be (N,H,H); got {real_np.shape}")
@@ -786,6 +790,18 @@ def train(args):
     def _porosity_3d(vols):
         b = _binary_mask(vols).mean(dim=1); return b.mean(dim=(1,2,3))
 
+    # Persistent iters
+    def _iter_wrap(loader):
+        it = iter(loader)
+        while True:
+            try:
+                yield next(it)
+            except StopIteration:
+                it = iter(loader)
+                yield next(it)
+    x_iter, y_iter, z_iter = _iter_wrap(x_loader), _iter_wrap(y_loader), _iter_wrap(z_loader)
+
+
     def _concat_and_shuffle(x_img, y_img, z_img, device):
         bx, by, bz = x_img.size(0), y_img.size(0), z_img.size(0)
         x_lab = torch.zeros(bx, dtype=torch.long, device=device)
@@ -1070,12 +1086,12 @@ def train(args):
                     except StopIteration: break
                     vals.append(_porosity_2d(imgs))
                 return torch.cat(vals, dim=0) if vals else torch.empty(0, device=device)
-            por_real = torch.cat([_gather_real_por(x_loader), _gather_real_por(y_loader), _gather_real_por(z_loader)], dim=0)
+            por_real = torch.cat([next(iter(x_loader)), _gather_real_por(y_loader), _gather_real_por(z_loader)], dim=0)
             if por_real.numel():
                 experiment.log_metric("porosity_real_mean", float(por_real.mean().item()), step=epoch)
                 experiment.log_metric("porosity_real_std", float(por_real.std(unbiased=False).item()), step=epoch)
             # two point correlation function using porsepy
-            fig = structural_descriptors_compare(real_images_x, gen_vols, threshold=0.0, vol_axis=0, max_slices_per_volume=None, show_shaded_std=True)['fig']
+            fig = structural_descriptors_compare(_gather_real_por(x_loader), gen_vols, threshold=0.0, vol_axis=0, max_slices_per_volume=None, show_shaded_std=True)['fig']
             fig.savefig(os.path.join(exp_path, f'structural_descriptors_{epoch}.png'), dpi=300, bbox_inches='tight')
             plt.close(fig)
             experiment.log_image(os.path.join(exp_path, f'structural_descriptors_{epoch}.png'), name=f'structural_descriptors_{epoch}')
@@ -1135,7 +1151,7 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Data')
         g.add_argument('--dataset', type=str, default='2d3d_gen', help='Dataset name/id.')
-        g.add_argument('--image_size', type=int, default=64, help='Square crop size (pixels).')
+        g.add_argument('--image_size', type=int, default=32, help='Square crop size (pixels).')
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
@@ -1143,13 +1159,13 @@ if __name__ == '__main__':
             'y': ['/export/home/aaouf/workspace/images/illite_slices/slice_xz_center.tiff'],
             'z': ['/export/home/aaouf/workspace/images/illite_slices/slice_yz_center.tiff']
         }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
-        g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
+        g.add_argument('--crops_per_image', type=int, default=64, help='Random crops per source image per epoch (per axis).')
 
         # ──────────────────────────────
         # Diffusion / schedule / GAN loss
         # ──────────────────────────────
         g = p.add_argument_group('Diffusion & Loss')
-        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
+        g.add_argument('--num_timesteps', type=int, default=2, help='Number of diffusion steps (T).')
         g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Noise schedule.')
         g.add_argument('--beta_min', type=float, default=0.1, help='β_min (used by VP/geometric schedules).')
         g.add_argument('--beta_max', type=float, default=20.0, help='β_max (used by VP/geometric schedules).')
@@ -1164,9 +1180,6 @@ if __name__ == '__main__':
         g.add_argument('--nz', type=int, default=100, help='Latent z dimensionality.')
         add_bool_arg(g, 'use_sn_D', True, 'Apply Spectral Normalization to **all** Conv/Linear layers in D.')
 
-        # (Optional but recommended) separate capacity for D
-        g.add_argument('--ngf_D', type=int, default=None, help='If set, overrides D capacity (else uses --ngf).')
-
         # ──────────────────────────────
         # Optimizer & schedule
         # ──────────────────────────────
@@ -1176,8 +1189,8 @@ if __name__ == '__main__':
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max epochs.')
-        g.add_argument('--batch_size', type=int, default=64, help='(Nominal) batch size; actual slice loader derives its own.')
-        g.add_argument('--generated_images', type=int, default=2, help='#volumes generated per G step for D-fake.')
+        g.add_argument('--batch_size', type=int, default=32, help='(Nominal) batch size; actual slice loader derives its own.')
+        g.add_argument('--generated_images', type=int, default=1, help='#volumes generated per G step for D-fake.')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
 
