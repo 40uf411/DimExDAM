@@ -365,6 +365,9 @@ def structural_descriptors_compare(
     lineal_bins = 100,                # bins for lineal path distribution
     psd_bins = 10,                    # bins for pore size distribution
     tpc_bins = 100,                   # bins for two-point correlation
+    exp_path = None,
+    epoch = 0,
+    experiment = None,
     **ps_kwargs                       # forwarded to porespy functions
 ):
     """
@@ -562,19 +565,15 @@ def structural_descriptors_compare(
         return ps.metrics.two_point_correlation(im, bins=tpc_bins)
     
     # --- Compute all descriptors ---
-    print("Computing chord length distributions...")
     chord_real = compute_descriptor_stats(real_bin, chord_length_func)
     chord_fake = compute_descriptor_stats(fake_bin, chord_length_func)
     
-    print("Computing lineal path distributions...")
     lineal_real = compute_descriptor_stats(real_bin, lineal_path_func)
     lineal_fake = compute_descriptor_stats(fake_bin, lineal_path_func)
     
-    print("Computing pore size distributions...")
     psd_real = compute_descriptor_stats(real_bin, pore_size_func)
     psd_fake = compute_descriptor_stats(fake_bin, pore_size_func)
     
-    print("Computing two-point correlations...")
     tpc_real = compute_descriptor_stats(real_bin, two_point_func)
     tpc_fake = compute_descriptor_stats(fake_bin, two_point_func)
     
@@ -643,6 +642,12 @@ def structural_descriptors_compare(
     
     plt.tight_layout()
     
+    path = f"{exp_path}/structural_descriptors_{epoch}.png"
+    plt.savefig(path, dpi=300, bbox_inches='tight')
+    try:
+        experiment.log_image(path, name=f"structural_descriptors_{epoch}")
+    except:
+        pass
     # Return comprehensive statistics
     return {
         "chord_length": {
@@ -674,6 +679,9 @@ def structural_descriptors_compare(
         "fig": fig,
         "axes": axes
     }
+
+
+
 
 
 
@@ -1078,6 +1086,8 @@ def train(args):
             save_log_comet_grid_samples(args, experiment, device, exp_path, eval_G, pos_coeff, epoch)
             # save plots of real samples preview on all directions
             save_preview_images(experiment, make_loader(x_dataset), make_loader(y_dataset), make_loader(z_dataset), exp_path, epoch)
+            # two point correlation function using porsepy
+            structural_descriptors_compare(next(x_iter), gen_vols, threshold=0.0, vol_axis=0, max_slices_per_volume=None, show_shaded_std=True, experiment=experiment, exp_path=exp_path, epoch=epoch)
             # porosity
             def _gather_real_por(loader, take_batches=1):
                 vals = []; it = iter(loader)
@@ -1093,10 +1103,6 @@ def train(args):
             por_gen = _porosity_3d(gen_vols)
             experiment.log_metric("porosity_gen_mean", float(por_gen.mean().item()), step=epoch)
             experiment.log_metric("porosity_gen_std", float(por_gen.std(unbiased=False).item()), step=epoch)
-            # two point correlation function using porsepy
-            fig = structural_descriptors_compare(next(x_iter), gen_vols, threshold=0.0, vol_axis=0, max_slices_per_volume=None, show_shaded_std=True)['fig']
-            fig.savefig(os.path.join(exp_path, f'structural_descriptors_{epoch}.png'), dpi=300, bbox_inches='tight')
-            experiment.log_image(os.path.join(exp_path, f'structural_descriptors_{epoch}.png'), name=f'structural_descriptors_{epoch}')
         if epoch % args.save_ckpt_every == 0:
             ckpt = {
                 'epoch': epoch + 1,
