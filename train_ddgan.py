@@ -786,17 +786,6 @@ def train(args):
     def _porosity_3d(vols):
         b = _binary_mask(vols).mean(dim=1); return b.mean(dim=(1,2,3))
 
-    # Persistent iters
-    def _iter_wrap(loader):
-        it = iter(loader)
-        while True:
-            try:
-                yield next(it)
-            except StopIteration:
-                it = iter(loader)
-                yield next(it)
-    x_iter, y_iter, z_iter = _iter_wrap(x_loader), _iter_wrap(y_loader), _iter_wrap(z_loader)
-
     def _concat_and_shuffle(x_img, y_img, z_img, device):
         bx, by, bz = x_img.size(0), y_img.size(0), z_img.size(0)
         x_lab = torch.zeros(bx, dtype=torch.long, device=device)
@@ -1055,6 +1044,25 @@ def train(args):
             por_gen = _porosity_3d(gen_vols)
             experiment.log_metric("porosity_gen_mean", float(por_gen.mean().item()), step=epoch)
             experiment.log_metric("porosity_gen_std", float(por_gen.std(unbiased=False).item()), step=epoch)
+            # save plots of real samples preview on all directions
+            x_loader, y_loader, z_loader = make_loader(x_dataset), make_loader(y_dataset), make_loader(z_dataset)
+            # Previews
+            try:
+                fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+                for ax, (ld, tag) in zip(axes, [(x_loader, 'x'), (y_loader, 'y'), (z_loader, 'z')]):
+                    batch = next(iter(ld))
+                    grid = torchvision.utils.make_grid(batch[:min(32, batch.size(0))], nrow=8, normalize=True)
+                    ax.imshow(grid.permute(1, 2, 0).cpu().numpy())
+                    ax.axis('off')
+                    ax.set_title(f"Preview {tag}")
+                plt.tight_layout()
+                preview_path = os.path.join(exp_path, f"preview_epoch_{epoch}.png")
+                plt.savefig(preview_path, dpi=300, bbox_inches='tight')
+                plt.close(fig)
+                experiment.log_image(preview_path, name=f"real_preview_epoch_{epoch}")
+            except StopIteration:
+                pass
+            # porosity
             def _gather_real_por(loader, take_batches=1):
                 vals = []; it = iter(loader)
                 for _ in range(take_batches):
@@ -1062,16 +1070,7 @@ def train(args):
                     except StopIteration: break
                     vals.append(_porosity_2d(imgs))
                 return torch.cat(vals, dim=0) if vals else torch.empty(0, device=device)
-            real_images_x, real_images_y, real_images_z = _gather_real_por(x_loader), _gather_real_por(y_loader), _gather_real_por(z_loader)
-            # in a grid of 3 rows plot the real images in a grid with very compact layout, no captions, no title
-            fig, axs = plt.subplots(3, 1, figsize=(5, 15), gridspec_kw={'hspace': 0.1})
-            for ax, real_images in zip(axs, [real_images_x, real_images_y, real_images_z]):
-                ax.imshow(real_images[0, 0], cmap='gray', vmin=-1, vmax=1)
-                ax.axis('off')
-            plt.savefig(os.path.join(exp_path, f'real_images_{epoch}.png'), dpi=300, bbox_inches='tight')
-            plt.close(fig)
-            experiment.log_image(os.path.join(exp_path, f'real_images_{epoch}.png'), name=f'real_images_{epoch}')
-            por_real = torch.cat([real_images_x, real_images_y, real_images_z], dim=0)
+            por_real = torch.cat([_gather_real_por(x_loader), _gather_real_por(y_loader), _gather_real_por(z_loader)], dim=0)
             if por_real.numel():
                 experiment.log_metric("porosity_real_mean", float(por_real.mean().item()), step=epoch)
                 experiment.log_metric("porosity_real_std", float(por_real.std(unbiased=False).item()), step=epoch)
