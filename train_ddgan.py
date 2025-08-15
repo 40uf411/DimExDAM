@@ -336,22 +336,30 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path: str, netG: n
                 except Exception:
                     pass
 
-
 def save_preview_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch):
     try:
-        fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+        fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(6, 14))  # stack vertically
         for ax, (ld, tag) in zip(axes, [(x_loader, 'x'), (y_loader, 'y'), (z_loader, 'z')]):
             batch = next(iter(ld))
-            grid = torchvision.utils.make_grid(batch[:min(32, batch.size(0))], nrow=8, normalize=True)
-            ax.imshow(grid.permute(1, 2, 0).cpu().numpy())
+            if isinstance(batch, (list, tuple)):  # handle (images, labels) datasets
+                batch = batch[0]
+            imgs = batch[: min(32, batch.size(0))]
+            grid = torchvision.utils.make_grid(imgs, nrow=8, normalize=True)
+            grid_np = grid.permute(1, 2, 0).cpu().numpy()
+            if grid_np.shape[2] == 1:  # grayscale
+                ax.imshow(grid_np.squeeze(-1), cmap='gray', vmin=0, vmax=1)
+            else:
+                ax.imshow(grid_np)
             ax.axis('off')
             ax.set_title(f"Preview {tag}")
-        plt.tight_layout()
+        plt.tight_layout(pad=0.1, h_pad=0.2)
         path = f"{exp_path}/preview_epoch_{epoch}.png"
-        plt.savefig(path, dpi=300, bbox_inches='tight')
+        fig.savefig(path, dpi=300, bbox_inches='tight')
         experiment.log_image(path, name=f"real_preview_epoch_{epoch}")
+        plt.close(fig)
     except StopIteration:
         pass
+
 
 @torch.no_grad()
 def structural_descriptors_compare(
@@ -552,43 +560,39 @@ def structural_descriptors_compare(
     
     # --- Define descriptor functions ---
     def chord_length_func(im_bool):
-        # Build chords (both axes), then histogram
-        ch_x = ps.filters.apply_chords(im_bool, axis=0)
-        ch_y = ps.filters.apply_chords(im_bool, axis=1)
-        chords = (ch_x + ch_y) > 0
-        # Use enough bins or an int; consider normalization='length'
-        return ps.metrics.chord_length_distribution(
-            im=chords,
-            bins=100,  # or np.arange(1, min(im_bool.shape) + 1)
-            normalization='length'
-        )
+        pdfs, Ls = [], None
+        for ax in (0, 1):
+            ch = ps.filters.apply_chords(
+                im=im_bool, axis=ax, trim_edges=True, spacing=1  # spacing=1 avoids over-labeling
+            )                                   # returns chords in that direction only
+            res = ps.metrics.chord_length_distribution(
+                im=ch, bins=100, normalization="count"
+            )
+            if Ls is None: Ls = np.asarray(res.L)
+            pdfs.append(np.asarray(res.pdf))
+        class _Obj: pass
+        o = _Obj(); o.L = Ls; o.pdf = np.mean(np.vstack(pdfs), axis=0)
+        return o
+
 
     def lineal_path_func(im_bool):
-        # Distance transform along both axes; average the PDFs
-        d0 = ps.filters.distance_transform_lin(im=im_bool, axis=0, mode='forward')
-        d1 = ps.filters.distance_transform_lin(im=im_bool, axis=1, mode='forward')
-        out0 = ps.metrics.lineal_path_distribution(d0, bins=100)
-        out1 = ps.metrics.lineal_path_distribution(d1, bins=100)
-        # Merge into a simple container that mimics porespy's result
-        bc = out0.L  # same length by construction
-        pdf = 0.5 * (out0.pdf + out1.pdf)
+        pdfs, Ls = [], None
+        for ax in (0, 1):
+            dt = ps.filters.distance_transform_lin(im_bool, axis=ax)  # full linear DT
+            out = ps.metrics.lineal_path_distribution(dt, bins=100)   # expects DT image
+            if Ls is None: Ls = np.asarray(out.L)     # (= bin_centers)
+            pdfs.append(np.asarray(out.pdf))
         class _Obj: pass
-        obj = _Obj()
-        obj.bin_centers, obj.pdf = bc, pdf
-        return obj
+        o = _Obj(); o.bin_centers = Ls; o.pdf = np.mean(np.vstack(pdfs), axis=0)
+        return o
+
 
     def pore_size_func(im_bool):
         lt = ps.filters.local_thickness(im_bool)  # radius map
-        return ps.metrics.pore_size_distribution(im=lt, bins=psd_bins, log=True)
+        return ps.metrics.pore_size_distribution(im=lt, bins=psd_bins)
 
-    def two_point_func(im_bool):
-        data = ps.metrics.two_point_correlation(im_bool, bins=tpc_bins)
-        # Handle API variant names
-        y = getattr(data, 'probability', getattr(data, 'correlation'))
-        class _Obj: pass
-        obj = _Obj()
-        obj.distance, obj.correlation = data.distance, y
-        return obj
+    def two_point_func(im):
+        return ps.metrics.two_point_correlation(im, bins=tpc_bins)
     
     # --- Compute all descriptors ---
     chord_real = compute_descriptor_stats(real_bin, chord_length_func)
