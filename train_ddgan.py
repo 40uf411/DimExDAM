@@ -354,9 +354,9 @@ def save_preview_images(experiment, x_loader, y_loader, z_loader, exp_path, epoc
             ax.set_title(f"Preview {tag}")
         plt.tight_layout(pad=0.1, h_pad=0.2)
         path = f"{exp_path}/preview_epoch_{epoch}.png"
-        fig.savefig(path, dpi=300, bbox_inches='tight')
-        experiment.log_image(path, name=f"real_preview_epoch_{epoch}")
+        plt.savefig(path, dpi=300, bbox_inches='tight')
         plt.close(fig)
+        experiment.log_image(path, name=f"real_preview_epoch_{epoch}")
     except StopIteration:
         pass
 
@@ -655,6 +655,7 @@ def structural_descriptors_compare(
     
     path = f"{exp_path}/structural_descriptors_{epoch}.png"
     plt.savefig(path, dpi=300, bbox_inches='tight')
+    plt.close(fig)
     try:
         experiment.log_image(path, name=f"structural_descriptors_{epoch}")
     except:
