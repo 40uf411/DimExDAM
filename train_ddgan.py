@@ -398,10 +398,11 @@ def structural_descriptors_compare(
     axis_size = spatial_sizes[vol_axis]
     
 
-    if max_slices_per_volume >= axis_size:
+    if max_slices_per_volume is None or max_slices_per_volume >= axis_size:
         slice_indices = np.arange(axis_size)
     else:
         slice_indices = np.linspace(0, axis_size - 1, num=max_slices_per_volume, dtype=int)
+
     
     fake_slices = []
     for m in range(M):
@@ -550,17 +551,44 @@ def structural_descriptors_compare(
         return x_ref, y_stack.mean(axis=0), y_stack.std(axis=0)
     
     # --- Define descriptor functions ---
-    def chord_length_func(im):
-        return ps.metrics.chord_length_distribution(im=im, bins=chord_bins, **ps_kwargs)
-    
-    def lineal_path_func(im):
-        return ps.metrics.lineal_path_distribution(im, bins=lineal_bins)
-    
-    def pore_size_func(im):
-        return ps.metrics.pore_size_distribution(im=im, bins=psd_bins, log=True, **ps_kwargs)
-    
-    def two_point_func(im):
-        return ps.metrics.two_point_correlation(im, bins=tpc_bins)
+    def chord_length_func(im_bool):
+        # Build chords (both axes), then histogram
+        ch_x = ps.filters.apply_chords(im_bool, axis=0)
+        ch_y = ps.filters.apply_chords(im_bool, axis=1)
+        chords = (ch_x + ch_y) > 0
+        # Use enough bins or an int; consider normalization='length'
+        return ps.metrics.chord_length_distribution(
+            im=chords,
+            bins=100,  # or np.arange(1, min(im_bool.shape) + 1)
+            normalization='length'
+        )
+
+    def lineal_path_func(im_bool):
+        # Distance transform along both axes; average the PDFs
+        d0 = ps.filters.distance_transform_lin(im=im_bool, axis=0, mode='forward')
+        d1 = ps.filters.distance_transform_lin(im=im_bool, axis=1, mode='forward')
+        out0 = ps.metrics.lineal_path_distribution(d0, bins=100)
+        out1 = ps.metrics.lineal_path_distribution(d1, bins=100)
+        # Merge into a simple container that mimics porespy's result
+        bc = out0.L  # same length by construction
+        pdf = 0.5 * (out0.pdf + out1.pdf)
+        class _Obj: pass
+        obj = _Obj()
+        obj.bin_centers, obj.pdf = bc, pdf
+        return obj
+
+    def pore_size_func(im_bool):
+        lt = ps.filters.local_thickness(im_bool)  # radius map
+        return ps.metrics.pore_size_distribution(im=lt, bins=psd_bins, log=True)
+
+    def two_point_func(im_bool):
+        data = ps.metrics.two_point_correlation(im_bool, bins=tpc_bins)
+        # Handle API variant names
+        y = getattr(data, 'probability', getattr(data, 'correlation'))
+        class _Obj: pass
+        obj = _Obj()
+        obj.distance, obj.correlation = data.distance, y
+        return obj
     
     # --- Compute all descriptors ---
     chord_real = compute_descriptor_stats(real_bin, chord_length_func)
@@ -677,11 +705,6 @@ def structural_descriptors_compare(
         "fig": fig,
         "axes": axes
     }
-
-
-
-
-
 
 # ===============================================================
 # Training
