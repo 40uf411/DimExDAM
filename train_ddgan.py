@@ -560,31 +560,12 @@ def structural_descriptors_compare(
     
     # --- Define descriptor functions ---
     def chord_length_func(im_bool):
-        pdfs, Ls = [], None
-        for ax in (0, 1):
-            ch = ps.filters.apply_chords(
-                im=im_bool, axis=ax, trim_edges=True, spacing=1  # spacing=1 avoids over-labeling
-            )                                   # returns chords in that direction only
-            res = ps.metrics.chord_length_distribution(
-                im=ch, bins=100, normalization="count"
-            )
-            if Ls is None: Ls = np.asarray(res.L)
-            pdfs.append(np.asarray(res.pdf))
-        class _Obj: pass
-        o = _Obj(); o.L = Ls; o.pdf = np.mean(np.vstack(pdfs), axis=0)
-        return o
-
+        ch = ps.filters.apply_chords(im=im_bool)                                   # returns chords in that direction only
+        return ps.metrics.chord_length_distribution(im=ch, bins=32)
 
     def lineal_path_func(im_bool):
-        pdfs, Ls = [], None
-        for ax in (0, 1):
-            dt = ps.filters.distance_transform_lin(im_bool, axis=ax)  # full linear DT
-            out = ps.metrics.lineal_path_distribution(dt, bins=32)   # expects DT image
-            if Ls is None: Ls = np.asarray(out.L)     # (= bin_centers)
-            pdfs.append(np.asarray(out.pdf))
-        class _Obj: pass
-        o = _Obj(); o.bin_centers = Ls; o.pdf = np.mean(np.vstack(pdfs), axis=0)
-        return o
+        lp = ps.filters.distance_transform_lin(im_bool)  # full linear DT
+        return ps.metrics.lineal_path_distribution(lp, bins=32)
 
 
     def pore_size_func(im_bool):
