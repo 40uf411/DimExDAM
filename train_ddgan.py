@@ -579,7 +579,7 @@ def structural_descriptors_compare(
         pdfs, Ls = [], None
         for ax in (0, 1):
             dt = ps.filters.distance_transform_lin(im_bool, axis=ax)  # full linear DT
-            out = ps.metrics.lineal_path_distribution(dt, bins=100)   # expects DT image
+            out = ps.metrics.lineal_path_distribution(dt, bins=32)   # expects DT image
             if Ls is None: Ls = np.asarray(out.L)     # (= bin_centers)
             pdfs.append(np.asarray(out.pdf))
         class _Obj: pass
@@ -589,7 +589,7 @@ def structural_descriptors_compare(
 
     def pore_size_func(im_bool):
         lt = ps.filters.local_thickness(im_bool)  # radius map
-        return ps.metrics.pore_size_distribution(im=lt, bins=psd_bins)
+        return ps.metrics.pore_size_distribution(im=lt, bins=psd_bins, log=False)
 
     def two_point_func(im):
         return ps.metrics.two_point_correlation(im, bins=tpc_bins)
