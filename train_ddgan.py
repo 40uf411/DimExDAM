@@ -947,10 +947,10 @@ def train(args):
 
                 # Fake: sweep t and score
                 with autocast_ctx:
-                    latent_z = torch.randn(args.generated_images, args.nz, device=device)
                     x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
                     d_loss_fake_accum = 0.0
                     for t_idx in t_indices:
+                        latent_z = torch.randn(args.generated_images, args.nz, device=device)
                         t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
                         with torch.no_grad():
                             x0_pred = netG(x_3d_prev, t_vec, latent_z)
@@ -1008,11 +1008,11 @@ def train(args):
             optG.zero_grad(set_to_none=True)
             autocast_ctx = autocast(device_type='cuda', dtype=torch.float16, enabled=amp_enabled) if amp_enabled else nullcontext()
             with autocast_ctx:
-                latent_z = torch.randn(args.generated_images, args.nz, device=device)
                 x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
                 g_loss_accum = 0.0
                 steps_list = t_indices; S = len(steps_list)
                 for s, t_idx in enumerate(steps_list):
+                    latent_z = torch.randn(args.generated_images, args.nz, device=device)
                     t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
                     x0_pred = netG(x_3d_prev, t_vec, latent_z)
                     x_3d = sample_posterior(pos_coeff, x0_pred, x_3d_prev, t_vec)
