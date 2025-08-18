@@ -336,6 +336,7 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path: str, netG: n
                 except Exception:
                     pass
 
+
 def save_preview_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch):
     try:
         fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(6, 14))  # stack vertically
@@ -864,6 +865,67 @@ def train(args):
             outs.append(logits)
         return torch.cat(outs, dim=0)
 
+    @torch.no_grad()
+    def _gaussian_blur_2d(imgs: torch.Tensor, sigma: float, kmax: int = 9):
+        """Depthwise Gaussian blur (B,C,H,W) on the current device/dtype."""
+        if sigma <= 0:
+            return imgs
+        k = int(2 * math.ceil(3 * sigma) + 1)
+        k = max(3, min(k, kmax))  # cap kernel so blur stays light
+        # 1D kernel
+        coords = torch.arange(k, device=imgs.device, dtype=imgs.dtype) - (k - 1) / 2
+        g = torch.exp(-(coords ** 2) / (2 * sigma * sigma))
+        g = g / g.sum()
+        # 2D separable kernel
+        kernel2d = (g[:, None] * g[None, :])[None, None, :, :]  # (1,1,k,k)
+        kernel2d = kernel2d.to(imgs.dtype)
+        C = imgs.shape[1]
+        weight = kernel2d.repeat(C, 1, 1, 1)  # (C,1,k,k)
+        padding = k // 2
+        return F.conv2d(imgs, weight, padding=padding, groups=C)
+
+    @torch.no_grad()
+    def _apply_low_pass_on_reals(real_imgs: torch.Tensor, epoch: int, args):
+        """
+        Two checkpoints:
+        [0, ch1):  level-2 blur (sigma_lvl2) with clean prob p_clean_pre
+        [ch1, ch2): level-1 blur (sigma_lvl1) with clean prob p_clean_mid
+        [ch2, ...): no blur
+        Operates per-image with Bernoulli(p_clean_*).
+        """
+        if not getattr(args, 'low_pass', False):
+            return real_imgs
+
+        if epoch < args.low_pass_ch1:
+            sigma = float(args.low_pass_sigma_lvl2)
+            p_clean = float(args.low_pass_p_clean_pre)
+        elif epoch < args.low_pass_ch2:
+            sigma = float(args.low_pass_sigma_lvl1)
+            p_clean = float(args.low_pass_p_clean_mid)
+        else:
+            return real_imgs
+
+        if sigma <= 0.0:
+            return real_imgs
+
+        N = real_imgs.size(0)
+        # which images stay clean (no blur)
+        keep_clean = torch.rand(N, device=real_imgs.device) < p_clean
+        if keep_clean.all():
+            return real_imgs
+
+        idx = (~keep_clean).nonzero(as_tuple=False).squeeze(1)
+        if idx.numel() == 0:
+            return real_imgs
+
+        # blur only the selected subset
+        subset = real_imgs.index_select(0, idx)
+        subset_blur = _gaussian_blur_2d(subset, sigma=sigma, kmax=9).clamp_(-1, 1)
+        out = real_imgs.clone()
+        out.index_copy_(0, idx, subset_blur)
+        return out
+
+
     # Resume
     global_step, init_epoch = 0, 0
     if getattr(args, 'resume', False):
@@ -903,6 +965,7 @@ def train(args):
         for _ in inner:
             x_img = next(x_iter); y_img = next(y_iter); z_img = next(z_iter)
             real_imgs, plane_labels = _concat_and_shuffle(x_img, y_img, z_img, device)
+            real_imgs = _apply_low_pass_on_reals(real_imgs, epoch, args)
 
             t_indices = list(range(args.num_timesteps - 1, -1, -t_stride))
             num_t_subiters = len(t_indices)
@@ -1199,8 +1262,8 @@ if __name__ == '__main__':
         # Optimizer & schedule
         # ──────────────────────────────
         g = p.add_argument_group('Optimization')
-        g.add_argument('--lr_g', type=float, default=2e-4, help='Generator learning rate.')
-        g.add_argument('--lr_d', type=float, default=5e-5, help='Discriminator learning rate (TTUR).')
+        g.add_argument('--lr_g', type=float, default=1e-4, help='Generator learning rate.')
+        g.add_argument('--lr_d', type=float, default=1e-4, help='Discriminator learning rate (TTUR).')
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max epochs.')
@@ -1213,11 +1276,11 @@ if __name__ == '__main__':
         # Regularization, stability & augmentation
         # ──────────────────────────────
         g = p.add_argument_group('Stability & Augment')
-        g.add_argument('--r1_gamma', type=float, default=16, help='R1 penalty strength on real images (zero-centered grad penalty).')
+        g.add_argument('--r1_gamma', type=float, default=6, help='R1 penalty strength on real images (zero-centered grad penalty).')
         g.add_argument('--lazy_reg', type=int, default=10, help='Apply R1 every N D steps (lazy regularization).')
         g.add_argument('--g_clip', type=float, default=1.0, help='Global grad-norm clip for G (0 or <0 to disable).')
         add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (e.g., flips/transpose) applied symmetrically to real/fake in D.')
-        g.add_argument('--logit_clamp', type=float, default=12, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
+        g.add_argument('--logit_clamp', type=float, default=15, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
         # 3D slicing & time conditioning
@@ -1252,7 +1315,7 @@ if __name__ == '__main__':
         g.add_argument('--n_mlp', type=int, default=3, help='MLP layers for z conditioning.')
         g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='Per-stage channel multipliers.')
         g.add_argument('--num_res_blocks', type=int, default=2, help='ResNet blocks per resolution stage.')
-        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='Resolutions (in px) with self-attention.')
+        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[8], help='Resolutions (in px) with self-attention.')
         g.add_argument('--dropout', type=float, default=0.0, help='Dropout rate in ResNet blocks.')
         add_bool_arg(g, 'resamp_with_conv', True, 'Use conv-based up/downsampling (instead of nearest/bilinear).')
         add_bool_arg(g, 'conditional', True, 'Enable noise/time conditioning.')
@@ -1268,6 +1331,18 @@ if __name__ == '__main__':
         g.add_argument('--fourier_scale', type=float, default=16.0, help='Fourier embedding scale (if --embedding_type fourier).')
         add_bool_arg(g, 'not_use_tanh', False, 'REMOVE final tanh in G (linear output); clamp only when saving.')
         g.add_argument('--z_emb_dim', type=int, default=128, help='Dimensionality of z embedding for conditioning.')
+
+        # ──────────────────────────────
+        # Low pass params
+        # ──────────────────────────────
+        g = p.add_argument_group('Low pass params')
+        add_bool_arg(g, 'low_pass', True, 'Enable light Gaussian low-pass on REAL images only')
+        g.add_argument('--low_pass_ch1', type=int, default=25, help='Epoch checkpoint 1 (end of level-2 blur)')
+        g.add_argument('--low_pass_ch2', type=int, default=50, help='Epoch checkpoint 2 (end of level-1 blur)')
+        g.add_argument('--low_pass_sigma_lvl2', type=float, default=0.8, help='Sigma for level-2 (earliest stage) blur; keep it mild (<=1.0)')
+        g.add_argument('--low_pass_sigma_lvl1', type=float, default=0.4, help='Sigma for level-1 (middle stage) blur; very light (<=0.6)')
+        g.add_argument('--low_pass_p_clean_pre', type=float, default=0.10, help='Probability of keeping a REAL image clean before ch1')
+        g.add_argument('--low_pass_p_clean_mid', type=float, default=0.30, help='Probability of keeping a REAL image clean between ch1 and ch2')
 
         return p
 
