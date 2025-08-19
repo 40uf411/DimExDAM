@@ -302,23 +302,41 @@ def log_comet_gradients(experiment, models: dict, step: int):
                 experiment.log_metric(f"{name}/{layer_name}_grad_mean_step", norm, step=step)
 
 
-def save_log_comet_grid_samples(args, experiment, device, exp_path: str, netG: nn.Module, pos_coeff: PosteriorCoefficients, epoch: int, S: int = 12):
+def log_comet_grid_samples(args, experiment, device, exp_path: str,
+                                netG: nn.Module, pos_coeff: PosteriorCoefficients,
+                                epoch: int, S: int = 36, dpi: int = 400):
+    """
+    For each generated volume, save ONE composite figure with 3 subplots:
+      - depth (x-slices), height (y-slices), width (z-slices)
+    Each subplot is a 6x6 grid (up to 36 slices, evenly spaced).
+    """
+    def _make_slice_grid(slices, nrow=6):
+        # slices: list of (C,H,W) tensors in [-1,1]
+        grid = torchvision.utils.make_grid(slices, nrow=nrow, normalize=True)
+        return grid  # (C, Hgrid, Wgrid)
+
     with torch.no_grad():
         x0 = create_random_3d_noise(
             args.generated_images, args.num_channels,
-            args.image_size, args.image_size, args.image_size,
-            device
+            args.image_size, args.image_size, args.image_size, device
         )
-        fake = sample_from_model_3d(pos_coeff, netG, args.num_timesteps, x0, args.nz, t_stride=1, reuse_z=True, amp_enabled=True)
+        fake = sample_from_model_3d(pos_coeff, netG, args.num_timesteps, x0,
+                                    args.nz, t_stride=1, reuse_z=True, amp_enabled=True)
+
         BS = min(args.generated_images, 4)
         S = int(S)
         for i in range(BS):
-            vol = fake[i]
-            grids = {}
-            for axis, dim in zip(("depth","height","width"), (1,2,3)):
-                idx = torch.linspace(0, vol.shape[dim]-1, S, device=vol.device).long()
+            vol = fake[i]  # (C,D,H,W)
+            C, D, H, W = vol.shape
+            fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(8, 12))  # tidy vertical stack
+
+            # axis info: name, dim-index
+            for ax, (axis_name, dim) in zip(axes, [("depth", 1), ("height", 2), ("width", 3)]):
+                dim_size = vol.shape[dim]
+                s = min(S, dim_size)
+                idx = torch.linspace(0, dim_size - 1, s, device=vol.device).long()
                 slices = []
-                for j in range(S):
+                for j in range(s):
                     if dim == 1:
                         s2d = vol[:, idx[j], :, :]
                     elif dim == 2:
@@ -326,40 +344,102 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path: str, netG: n
                     else:
                         s2d = vol[:, :, :, idx[j]]
                     slices.append(s2d)
-                grid = torchvision.utils.make_grid(slices, nrow=min(S, 6), normalize=True)
-                grids[axis] = grid
-            for axis, grid in grids.items():
-                path = f"{exp_path}/gen_sample_{i}_epoch_{epoch}_{axis}.png"
-                torchvision.utils.save_image(grid, path, normalize=True)
-                try:
-                    experiment.log_image(path, name=f"{axis}_sample_{i}_epoch_{epoch}")
-                except Exception:
-                    pass
+                grid = _make_slice_grid(slices, nrow=6)  # 6x6
+                grid_np = grid.permute(1, 2, 0).detach().cpu().numpy()
+                if grid_np.shape[2] == 1:
+                    ax.imshow(grid_np.squeeze(-1), cmap='gray', vmin=0, vmax=1)
+                else:
+                    ax.imshow(grid_np)
+                ax.set_title(f"{axis_name} slices (6×6)", fontsize=11)
+                ax.axis('off')
+
+            plt.tight_layout(pad=0.2, h_pad=0.35)
+            path = f"{exp_path}/gen_composite_sample_{i}_epoch_{epoch}.png"
+            plt.savefig(path, dpi=dpi, bbox_inches='tight')
+            plt.close(fig)
+            try:
+                experiment.log_image(path, name=f"gen_composite_sample_{i}_epoch_{epoch}")
+            except Exception:
+                pass
 
 
-def save_preview_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch):
+def log_preview_sampled_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch,
+                        _apply_low_pass_on_reals, args, dpi: int = 400):
     try:
-        fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(6, 14))  # stack vertically
+        fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(8, 12))  # x/y/z vertically
         for ax, (ld, tag) in zip(axes, [(x_loader, 'x'), (y_loader, 'y'), (z_loader, 'z')]):
             batch = next(iter(ld))
-            if isinstance(batch, (list, tuple)):  # handle (images, labels) datasets
+            if isinstance(batch, (list, tuple)):
                 batch = batch[0]
-            imgs = batch[: min(32, batch.size(0))]
-            grid = torchvision.utils.make_grid(imgs, nrow=8, normalize=True)
+            # take up to 36 images for a 6x6 grid
+            imgs = batch[: min(36, batch.size(0))].to(torch.float32)
+            # (optional) if you want to show the *transformed* reals, swap 'imgs' -> 'real_imgs'
+            real_imgs = _apply_low_pass_on_reals(imgs, epoch, args)
+
+            grid = torchvision.utils.make_grid(real_imgs, nrow=6, normalize=True)  # 6x6 tidy
             grid_np = grid.permute(1, 2, 0).cpu().numpy()
-            if grid_np.shape[2] == 1:  # grayscale
+            if grid_np.shape[2] == 1:
                 ax.imshow(grid_np.squeeze(-1), cmap='gray', vmin=0, vmax=1)
             else:
                 ax.imshow(grid_np)
             ax.axis('off')
-            ax.set_title(f"Preview {tag}")
-        plt.tight_layout(pad=0.1, h_pad=0.2)
+            ax.set_title(f"Real preview ({tag}) — 6×6", fontsize=11)
+
+        plt.tight_layout(pad=0.2, h_pad=0.35)
         path = f"{exp_path}/preview_epoch_{epoch}.png"
-        plt.savefig(path, dpi=300, bbox_inches='tight')
+        plt.savefig(path, dpi=dpi, bbox_inches='tight')
         plt.close(fig)
         experiment.log_image(path, name=f"real_preview_epoch_{epoch}")
     except StopIteration:
         pass
+
+def log_intensity_stats_and_plot(experiment,
+                                 real_tensor: torch.Tensor,
+                                 fake_tensor: torch.Tensor,
+                                 exp_path: str,
+                                 epoch: int,
+                                 bins: int = 50,
+                                 dpi: int = 400):
+    """
+    Compute mean/std of pixel intensities for REAL vs FAKE and
+    save an overlaid histogram plot (density). Returns ((mu_r, std_r), (mu_f, std_f)).
+    Accepts 4D (B,C,H,W) or 5D (B,C,D,H,W) tensors.
+    """
+    with torch.no_grad():
+        def _flatten(x: torch.Tensor) -> np.ndarray:
+            if x.dim() == 5:   # (B,C,D,H,W) -> flatten all voxels
+                arr = x.detach().to(torch.float32).cpu().view(-1)
+            elif x.dim() == 4: # (B,C,H,W) -> flatten all pixels
+                arr = x.detach().to(torch.float32).cpu().view(-1)
+            else:
+                raise ValueError(f"Expected 4D or 5D tensor, got shape {tuple(x.shape)}")
+            return arr.numpy()
+
+        r = _flatten(real_tensor)
+        f = _flatten(fake_tensor)
+        mu_r, sd_r = float(r.mean()), float(r.std())
+        mu_f, sd_f = float(f.mean()), float(f.std())
+
+        fig, ax = plt.subplots(figsize=(8, 4.5))
+        ax.hist(r, bins=bins, density=True, alpha=0.5, label=f"Real μ={mu_r:.3f}, σ={sd_r:.3f}")
+        ax.hist(f, bins=bins, density=True, alpha=0.5, label=f"Fake μ={mu_f:.3f}, σ={sd_f:.3f}")
+        ax.axvline(mu_r, linestyle='--', linewidth=1)
+        ax.axvline(mu_f, linestyle='--', linewidth=1)
+        ax.set_title("Pixel intensity distribution — Real vs Fake", fontsize=12)
+        ax.set_xlabel("Intensity")
+        ax.set_ylabel("Density")
+        ax.legend(frameon=False)
+        plt.tight_layout()
+
+        path = f"{exp_path}/intensity_stats_epoch_{epoch}.png"
+        plt.savefig(path, dpi=dpi, bbox_inches='tight')
+        plt.close(fig)
+        try:
+            experiment.log_image(path, name=f"intensity_stats_epoch_{epoch}")
+        except Exception:
+            pass
+
+        return (mu_r, sd_r), (mu_f, sd_f)
 
 
 @torch.no_grad()
@@ -820,10 +900,10 @@ def train(args):
         return (x < two_phase_threshold).to(torch.float32)
     @torch.no_grad()
     def _porosity_2d(imgs):
-        b = _binary_mask(imgs).mean(dim=1); return b.mean(dim=(1,2))
+        b = (_binary_mask(imgs) == 1).sum(dim=(1, 2)) / imgs[0].numel(); return b
     @torch.no_grad()
     def _porosity_3d(vols):
-        b = _binary_mask(vols).mean(dim=1); return b.mean(dim=(1,2,3))
+        b = (_binary_mask(vols) == 1).sum(dim=(1, 2, 3)) / vols[0].numel(); return b
 
     # Persistent iters
     def _iter_wrap(loader):
@@ -1153,9 +1233,11 @@ def train(args):
                 x0_pred = eval_G(x, t, latent)
                 x = sample_posterior(pos_coeff, x0_pred, x, t).detach()
             gen_vols = x
-            save_log_comet_grid_samples(args, experiment, device, exp_path, eval_G, pos_coeff, epoch)
+            log_comet_grid_samples(args, experiment, device, exp_path, eval_G, pos_coeff, epoch)
             # save plots of real samples preview on all directions
-            save_preview_images(experiment, make_loader(x_dataset), make_loader(y_dataset), make_loader(z_dataset), exp_path, epoch)
+            log_preview_sampled_images(experiment, make_loader(x_dataset), make_loader(y_dataset), make_loader(z_dataset), exp_path, epoch, _apply_low_pass_on_reals, args)
+            # images histogram
+            log_intensity_stats_and_plot(experiment, next(x_iter), gen_vols, exp_path, epoch)
             # two point correlation function using porsepy
             structural_descriptors_compare(next(x_iter), gen_vols, experiment=experiment, exp_path=exp_path, epoch=epoch, max_slices_per_volume=args.batch_size)
             # porosity
@@ -1337,8 +1419,8 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Low pass params')
         add_bool_arg(g, 'low_pass', True, 'Enable light Gaussian low-pass on REAL images only')
-        g.add_argument('--low_pass_ch1', type=int, default=25, help='Epoch checkpoint 1 (end of level-2 blur)')
-        g.add_argument('--low_pass_ch2', type=int, default=50, help='Epoch checkpoint 2 (end of level-1 blur)')
+        g.add_argument('--low_pass_ch1', type=int, default=12, help='Epoch checkpoint 1 (end of level-2 blur)')
+        g.add_argument('--low_pass_ch2', type=int, default=20, help='Epoch checkpoint 2 (end of level-1 blur)')
         g.add_argument('--low_pass_sigma_lvl2', type=float, default=0.8, help='Sigma for level-2 (earliest stage) blur; keep it mild (<=1.0)')
         g.add_argument('--low_pass_sigma_lvl1', type=float, default=0.4, help='Sigma for level-1 (middle stage) blur; very light (<=0.6)')
         g.add_argument('--low_pass_p_clean_pre', type=float, default=0.10, help='Probability of keeping a REAL image clean before ch1')
