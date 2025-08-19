@@ -897,7 +897,8 @@ def train(args):
     # Real-time binary mask utilities
     @torch.no_grad()
     def _binary_mask(x):
-        return (x < two_phase_threshold).to(torch.float32)
+        # return (x < two_phase_threshold).to(torch.float32)
+        return (x == 0).to(torch.float32)
     @torch.no_grad()
     def _porosity_2d(imgs):
         b = (_binary_mask(imgs) == 1).sum(dim=(1, 2)) / imgs[0].numel(); return b
@@ -1314,10 +1315,11 @@ if __name__ == '__main__':
         g.add_argument('--image_size', type=int, default=64, help='Square crop size (pixels).')
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
+        from glob import glob
         g.add_argument('--data_paths', type=dict, default={
-            'x': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_xy_center.tiff'],
-            'y': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_xz_center.tiff'],
-            'z': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_yz_center.tiff']
+            'x': [glob('/export/home/aaouf/workspace/images/cement_slices/slice_xy*')],
+            'y': [glob('/export/home/aaouf/workspace/images/cement_slices/slice_xz*')],
+            'z': [glob('/export/home/aaouf/workspace/images/cement_slices/slice_yz*')]
         }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
         g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
 
