@@ -1300,7 +1300,7 @@ if __name__ == '__main__':
         # Experiment & reproducibility
         # ──────────────────────────────
         g = p.add_argument_group('Experiment')
-        g.add_argument('--exp', type=str, default='boom_exp', help='Experiment name; used in logging/checkpoints.')
+        g.add_argument('--exp', type=str, default='cement_exp', help='Experiment name; used in logging/checkpoints.')
         g.add_argument('--seed', type=int, default=1024, help='Random seed.')
         add_bool_arg(g, 'deterministic', False, 'Enable deterministic/cuDNN-safe ops (slower).')
         add_bool_arg(g, 'resume', False, 'Resume from latest checkpoint in the experiment directory.')
@@ -1328,7 +1328,7 @@ if __name__ == '__main__':
         # Diffusion / schedule / GAN loss
         # ──────────────────────────────
         g = p.add_argument_group('Diffusion & Loss')
-        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
+        g.add_argument('--num_timesteps', type=int, default=12, help='Number of diffusion steps (T).')
         g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Noise schedule.')
         g.add_argument('--beta_min', type=float, default=0.1, help='β_min (used by VP/geometric schedules).')
         g.add_argument('--beta_max', type=float, default=20.0, help='β_max (used by VP/geometric schedules).')
@@ -1347,12 +1347,12 @@ if __name__ == '__main__':
         # Optimizer & schedule
         # ──────────────────────────────
         g = p.add_argument_group('Optimization')
-        g.add_argument('--lr_g', type=float, default=1e-4, help='Generator learning rate.')
+        g.add_argument('--lr_g', type=float, default=5e-5, help='Generator learning rate.')
         g.add_argument('--lr_d', type=float, default=1e-4, help='Discriminator learning rate (TTUR).')
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max epochs.')
-        g.add_argument('--batch_size', type=int, default=64, help='(Nominal) batch size; actual slice loader derives its own.')
+        g.add_argument('--batch_size', type=int, default=32, help='(Nominal) batch size; actual slice loader derives its own.')
         g.add_argument('--generated_images', type=int, default=2, help='#volumes generated per G step for D-fake.')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
@@ -1361,7 +1361,7 @@ if __name__ == '__main__':
         # Regularization, stability & augmentation
         # ──────────────────────────────
         g = p.add_argument_group('Stability & Augment')
-        g.add_argument('--r1_gamma', type=float, default=6, help='R1 penalty strength on real images (zero-centered grad penalty).')
+        g.add_argument('--r1_gamma', type=float, default=12, help='R1 penalty strength on real images (zero-centered grad penalty).')
         g.add_argument('--lazy_reg', type=int, default=10, help='Apply R1 every N D steps (lazy regularization).')
         g.add_argument('--g_clip', type=float, default=1.0, help='Global grad-norm clip for G (0 or <0 to disable).')
         add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (e.g., flips/transpose) applied symmetrically to real/fake in D.')
@@ -1377,7 +1377,7 @@ if __name__ == '__main__':
         g.add_argument('--t_subsample', type=int, default=1, help='Stride for t during the D-fake/D-real sweeps (1 means all t).')
         g.add_argument('--d_steps', type=int, default=1, help='#D updates per iteration.')
         g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
-        g.add_argument('--g_unroll_k', type=int, default=0, help='Unrolled G steps inside D update (0=disabled).')
+        g.add_argument('--g_unroll_k', type=int, default=0, help='Unrolled G steps inside D update (0=disabled). the timesteps to keep in gradient.')
 
         # ──────────────────────────────
         # Evaluation / checkpoints
@@ -1398,9 +1398,9 @@ if __name__ == '__main__':
         g = p.add_argument_group('Architecture (advanced)')
         g.add_argument('--num_channels_dae', type=int, default=32, help='Initial channels in denoising backbone.')
         g.add_argument('--n_mlp', type=int, default=3, help='MLP layers for z conditioning.')
-        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='Per-stage channel multipliers.')
+        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4, 4], help='Per-stage channel multipliers.')
         g.add_argument('--num_res_blocks', type=int, default=2, help='ResNet blocks per resolution stage.')
-        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[8], help='Resolutions (in px) with self-attention.')
+        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='Resolutions (in px) with self-attention.')
         g.add_argument('--dropout', type=float, default=0.0, help='Dropout rate in ResNet blocks.')
         add_bool_arg(g, 'resamp_with_conv', True, 'Use conv-based up/downsampling (instead of nearest/bilinear).')
         add_bool_arg(g, 'conditional', True, 'Enable noise/time conditioning.')
@@ -1414,14 +1414,14 @@ if __name__ == '__main__':
         add_bool_arg(g, 'use_checkpoint', True, 'Use gradient checkpointing to save memory.')
         g.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='Time embedding type.')
         g.add_argument('--fourier_scale', type=float, default=16.0, help='Fourier embedding scale (if --embedding_type fourier).')
-        add_bool_arg(g, 'not_use_tanh', False, 'REMOVE final tanh in G (linear output); clamp only when saving.')
+        add_bool_arg(g, 'not_use_tanh', True, 'REMOVE final tanh in G (linear output); clamp only when saving.')
         g.add_argument('--z_emb_dim', type=int, default=128, help='Dimensionality of z embedding for conditioning.')
 
         # ──────────────────────────────
         # Low pass params
         # ──────────────────────────────
         g = p.add_argument_group('Low pass params')
-        add_bool_arg(g, 'low_pass', True, 'Enable light Gaussian low-pass on REAL images only')
+        add_bool_arg(g, 'low_pass', False, 'Enable light Gaussian low-pass on REAL images only')
         g.add_argument('--low_pass_ch1', type=int, default=12, help='Epoch checkpoint 1 (end of level-2 blur)')
         g.add_argument('--low_pass_ch2', type=int, default=20, help='Epoch checkpoint 2 (end of level-1 blur)')
         g.add_argument('--low_pass_sigma_lvl2', type=float, default=0.8, help='Sigma for level-2 (earliest stage) blur; keep it mild (<=1.0)')

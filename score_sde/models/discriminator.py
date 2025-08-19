@@ -114,9 +114,10 @@ class DownConvBlock(nn.Module):
 class Discriminator_small(nn.Module):
     """A time-dependent discriminator for small images (CIFAR10, StackMNIST)."""
 
-    def __init__(self, nc=3, ngf=64, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True):
+    def __init__(self, nc=3, ngf=64, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True, use_checkpoint=True):
         super().__init__()
         # Gaussian random feature embedding layer for time
+        self.use_checkpoint = use_checkpoint
         self.act = act
         self.t_embed = TimestepEmbedding(
             embedding_dim=t_emb_dim,
@@ -164,17 +165,24 @@ class Discriminator_small(nn.Module):
         if isinstance(module, (nn.Conv2d, nn.Linear)):
             nn.utils.spectral_norm(module)
 
+    def _maybe_checkpoint(self, fn, *args):
+        if self.use_checkpoint:
+            import torch.utils.checkpoint as checkpoint
+            return checkpoint.checkpoint(fn, *args, use_reentrant=False)
+        else:
+            return fn(*args)
+
     def forward(self, x, t, p, x_t):
         t_embed = self.act(self.t_embed(t))
         p_embed = self.act(self.p_embed(p))
         all_embedded = self.embed_fusion(torch.cat((t_embed, p_embed), dim=-1))
 
         input_x = torch.cat((x, x_t), dim=1)
-        h0 = self.start_conv(input_x)
-        h1 = self.conv1(h0, all_embedded)
-        h2 = self.conv2(h1, all_embedded)
-        h3 = self.conv3(h2, all_embedded)
-        out = self.conv4(h3, all_embedded)
+        h0 = self._maybe_checkpoint(self.start_conv, input_x)
+        h1 = self._maybe_checkpoint(self.conv1, h0, all_embedded)
+        h2 = self._maybe_checkpoint(self.conv2, h1, all_embedded)
+        h3 = self._maybe_checkpoint(self.conv3, h2, all_embedded)
+        out = self._maybe_checkpoint(self.conv4, h3, all_embedded)
 
         batch, channel, height, width = out.shape
         group = min(batch, self.stddev_group)
@@ -195,9 +203,10 @@ class Discriminator_small(nn.Module):
 class Discriminator_large(nn.Module):
     """A time-dependent discriminator for large images (CelebA, LSUN)."""
 
-    def __init__(self, nc=1, ngf=32, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True):
+    def __init__(self, nc=1, ngf=32, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True, use_checkpoint=True):
         super().__init__()
         # Gaussian random feature embedding layer for time
+        self.use_checkpoint = use_checkpoint
         self.act = act
         self.t_embed = TimestepEmbedding(
             embedding_dim=t_emb_dim,
@@ -239,6 +248,15 @@ class Discriminator_large(nn.Module):
         if isinstance(module, (nn.Conv2d, nn.Linear)):
             nn.utils.spectral_norm(module)
 
+
+    def _maybe_checkpoint(self, fn, *args):
+        if self.use_checkpoint:
+            import torch.utils.checkpoint as checkpoint
+            return checkpoint.checkpoint(fn, *args, use_reentrant=False)
+        else:
+            return fn(*args)
+
+
     def forward(self, x, t, p, x_t):
         # print(x.shape, t.shape, p.shape, x_t.shape)
         t_embed = self.act(self.t_embed(t))
@@ -246,13 +264,13 @@ class Discriminator_large(nn.Module):
         all_embedded = self.embed_fusion(torch.cat((t_embed, p_embed), dim=-1))
 
         input_x = torch.cat((x, x_t), dim=1)
-        h = self.start_conv(input_x)
-        h = self.conv1(h, all_embedded)
-        h = self.conv2(h, all_embedded)
-        h = self.conv3(h, all_embedded)
-        h = self.conv4(h, all_embedded)
-        h = self.conv5(h, all_embedded)
-        out = self.conv6(h, all_embedded)
+        h = self._maybe_checkpoint(self.start_conv, input_x)
+        h = self._maybe_checkpoint(self.conv1, h, all_embedded)
+        h = self._maybe_checkpoint(self.conv2, h, all_embedded)
+        h = self._maybe_checkpoint(self.conv3, h, all_embedded)
+        h = self._maybe_checkpoint(self.conv4, h, all_embedded)
+        h = self._maybe_checkpoint(self.conv5, h, all_embedded)
+        out = self._maybe_checkpoint(self.conv6, h, all_embedded)
 
         batch, channel, height, width = out.shape
         group = min(batch, self.stddev_group)
