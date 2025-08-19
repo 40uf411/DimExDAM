@@ -43,6 +43,7 @@ import math
 import random
 import numpy as np
 from contextlib import nullcontext
+from glob import glob
 
 import torch
 import torch.nn as nn
@@ -1315,11 +1316,11 @@ if __name__ == '__main__':
         g.add_argument('--image_size', type=int, default=64, help='Square crop size (pixels).')
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
-        from glob import glob
+        
         g.add_argument('--data_paths', type=dict, default={
-            'x': [glob('/export/home/aaouf/workspace/images/cement_slices/slice_xy*')],
-            'y': [glob('/export/home/aaouf/workspace/images/cement_slices/slice_xz*')],
-            'z': [glob('/export/home/aaouf/workspace/images/cement_slices/slice_yz*')]
+            'x': glob('/export/home/aaouf/workspace/images/cement_slices/slice_x*'),
+            'y': glob('/export/home/aaouf/workspace/images/cement_slices/slice_y*'),
+            'z': glob('/export/home/aaouf/workspace/images/cement_slices/slice_z*')
         }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
         g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
 
