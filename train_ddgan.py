@@ -350,7 +350,7 @@ def _grid_from_slices(slices, nrow=6):
     return grid  # (C, Hgrid, Wgrid)
 
 
-def save_log_comet_grid_samples(args, experiment, device, exp_path: str,
+def log_comet_grid_samples(args, experiment, device, exp_path: str,
                                 netG: nn.Module, pos_coeff: PosteriorCoefficients,
                                 epoch: int, S: int = 36, dpi: int = 400):
     """
@@ -406,7 +406,7 @@ def save_log_comet_grid_samples(args, experiment, device, exp_path: str,
                     pass
 
 
-def save_preview_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch,
+def log_preview_real_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch,
                         _apply_low_pass_on_reals, args, dpi: int = 400):
     try:
         nrow = int(getattr(args, "viz_nrow", 6))
@@ -1286,7 +1286,7 @@ def train(args):
             gen_vols = x
             log_comet_grid_samples(args, experiment, device, exp_path, eval_G, pos_coeff, epoch)
             # save plots of real samples preview on all directions
-            log_preview_sampled_images(experiment, make_loader(x_dataset), make_loader(y_dataset), make_loader(z_dataset), exp_path, epoch, _apply_low_pass_on_reals, args)
+            log_preview_real_images(experiment, make_loader(x_dataset), make_loader(y_dataset), make_loader(z_dataset), exp_path, epoch, _apply_low_pass_on_reals, args)
             # images histogram
             log_intensity_stats_and_plot(experiment, next(x_iter), gen_vols, exp_path, epoch)
             # two point correlation function using porsepy
