@@ -1366,9 +1366,9 @@ if __name__ == '__main__':
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
-            'x': ['/export/home/aaouf/workspace/images/mp_illite_slices/slice_xy_center.tiff'],
-            'y': ['/export/home/aaouf/workspace/images/mp_illite_slices/slice_xz_center.tiff'],
-            'z': ['/export/home/aaouf/workspace/images/mp_illite_slices/slice_yz_center.tiff']
+            'x': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_45.tiff'],
+            'y': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tiff'],
+            'z': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_274.tiff']
         }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
         g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
 
