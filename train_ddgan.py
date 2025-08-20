@@ -304,80 +304,86 @@ def log_comet_gradients(experiment, models: dict, step: int):
                 experiment.log_metric(f"{name}/{layer_name}_grad_mean_step", norm, step=step)
 
 
-def _parse_phase_values(val):
-    if val is None: 
-        return None
-    if isinstance(val, (list, tuple)): 
-        return [float(x) for x in val]
-    # comma-separated string
-    return [float(x) for x in str(val).split(",") if str(x).strip() != ""]
 
-def _viz_setup(args, sample_for_autorange=None):
-    """
-    Decide how to draw: either fixed grayscale range [-1,1]
-    or discrete phases with a stable colormap.
-    Returns dict usable by imshow: {'cmap':..., 'norm':..., 'vmin':..., 'vmax':...}
-    """
-    use_discrete = bool(getattr(args, "viz_discrete_phases", False))
-    phase_vals = _parse_phase_values(getattr(args, "viz_phase_values", None))
-    if use_discrete:
-        # If no explicit values, try to infer a small set from sample tensor (optional).
-        if phase_vals is None and sample_for_autorange is not None:
-            uniq = torch.unique(sample_for_autorange.detach().cpu())
-            # keep up to 8 most common unique values (sorted); this is only for fallback
-            phase_vals = sorted(uniq.tolist())[:8]
-        if not phase_vals:
-            # final fallback
-            phase_vals = [-1.0, 0.0, 1.0]
-        phase_vals = sorted(phase_vals)
-        n = len(phase_vals)
-        cmap = plt.get_cmap("tab10", n)
-        # Boundaries are midpoints between successive phase values; clamp a bit past [-1,1]
-        mids = [(phase_vals[i] + phase_vals[i+1]) * 0.5 for i in range(n-1)]
-        left  = phase_vals[0]  - (mids[0] - phase_vals[0]) if n > 1 else phase_vals[0] - 1.0
-        right = phase_vals[-1] + (phase_vals[-1] - mids[-1]) if n > 1 else phase_vals[-1] + 1.0
-        edges = [max(-1.1, left)] + mids + [min(1.1, right)]
-        norm = mcolors.BoundaryNorm(edges, cmap.N)
-        return dict(cmap=cmap, norm=norm, vmin=None, vmax=None)
-    # default: fixed grayscale window (no autoscale)
-    vmin = float(getattr(args, "viz_fixed_min", -1.0))
-    vmax = float(getattr(args, "viz_fixed_max",  1.0))
-    return dict(cmap="gray", norm=None, vmin=vmin, vmax=vmax)
+import numpy as np
+import torch
+import torchvision
+import matplotlib.pyplot as plt
 
-def _grid_from_slices(slices, nrow=6):
-    # slices: list of (C,H,W) tensors in native scale [-1,1]; no normalize=True
-    grid = torchvision.utils.make_grid(slices, nrow=nrow, normalize=False, padding=1)
-    return grid  # (C, Hgrid, Wgrid)
+# --- tiny helper: tensor (C,H,W) or grid in [-1,1] -> numpy in [0,1] ---
+def _to_display_np(t: torch.Tensor) -> np.ndarray:
+    # t: (C,H,W) in [-1,1]
+    t = t.clamp_(-1, 1)
+    t = (t + 1.0) * 0.5                      # now [0,1]
+    t = t.detach().cpu().permute(1, 2, 0)    # (H,W,C)
+    arr = t.numpy()
+    if arr.shape[2] == 1:
+        return arr.squeeze(2)                # (H,W) for gray imshow
+    return arr                               # (H,W,3) for RGB imshow
+
+
+def log_preview_real_images(experiment, x_loader, y_loader, z_loader,
+                        exp_path, epoch, _apply_low_pass_on_reals, args,
+                        nrow: int = 6, dpi: int = 350):
+    """Show 6×6 grids for x/y/z with a fixed mapping [-1,1]->[0,1]."""
+    try:
+        fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(8, 12))
+        for ax, (ld, tag) in zip(axes, [(x_loader,'x'), (y_loader,'y'), (z_loader,'z')]):
+            batch = next(iter(ld))
+            if isinstance(batch, (list, tuple)):
+                batch = batch[0]
+            imgs = batch[: min(nrow*nrow, batch.size(0))].to(torch.float32)
+            # if you want to visualize after low-pass, keep the next line; otherwise use imgs
+            real_imgs = _apply_low_pass_on_reals(imgs, epoch, args)
+
+            # make_grid WITHOUT per-image normalization; we control scale globally
+            grid = torchvision.utils.make_grid(real_imgs, nrow=nrow, normalize=False, padding=1)
+            arr = _to_display_np(grid)
+            if arr.ndim == 2:
+                ax.imshow(arr, cmap='gray', vmin=0, vmax=1)
+            else:
+                ax.imshow(arr)  # already [0,1]
+            ax.set_title(f"Real preview ({tag}) — {nrow}×{nrow}", fontsize=11)
+            ax.axis('off')
+
+        plt.tight_layout(pad=0.2, h_pad=0.35)
+        path = f"{exp_path}/preview_epoch_{epoch}.png"
+        plt.savefig(path, dpi=dpi, bbox_inches='tight')
+        plt.close(fig)
+        try:
+            experiment.log_image(path, name=f"real_preview_epoch_{epoch}")
+        except Exception:
+            pass
+    except StopIteration:
+        pass
 
 
 def log_comet_grid_samples(args, experiment, device, exp_path: str,
                                 netG: nn.Module, pos_coeff: PosteriorCoefficients,
-                                epoch: int, S: int = 36, dpi: int = 400):
+                                epoch: int, S: int = 36, nrow: int = 6, dpi: int = 350):
     """
-    Rollback style: for each generated volume, save THREE images (depth/height/width).
-    Each subplot is a 6×6 grid (up to 36 evenly spaced slices), plotted with a fixed
-    intensity window (or discrete phases if enabled) so colors don't shift when a phase is absent.
+    For each generated volume, save THREE images (depth/height/width),
+    each as a 6×6 grid of evenly spaced slices. Fixed [-1,1]->[0,1] mapping.
     """
     with torch.no_grad():
-        nrow = int(getattr(args, "viz_nrow", 6))
         x0 = create_random_3d_noise(
             args.generated_images, args.num_channels,
             args.image_size, args.image_size, args.image_size, device
         )
-        fake = sample_from_model_3d(pos_coeff, netG, args.num_timesteps, x0,
-                                    args.nz, t_stride=1, reuse_z=True, amp_enabled=True)
+        fake = sample_from_model_3d(
+            pos_coeff, netG, args.num_timesteps, x0, args.nz,
+            t_stride=1, reuse_z=True, amp_enabled=True
+        )
 
         BS = min(args.generated_images, 4)
-        viz_cfg = _viz_setup(args, sample_for_autorange=fake[:1])
+        S = int(S)
 
         for i in range(BS):
             vol = fake[i]  # (C,D,H,W)
-            C, D, H, W = vol.shape
-
-            for axis_name, dim in [("depth", 1), ("height", 2), ("width", 3)]:
+            for axis_name, dim in (("depth",1), ("height",2), ("width",3)):
                 dim_size = vol.shape[dim]
-                s = min(int(S), dim_size)
-                idx = torch.linspace(0, dim_size - 1, s, device=vol.device).long()
+                s = min(S, dim_size)
+                idx = torch.linspace(0, dim_size-1, s, device=vol.device).long()
                 slices = []
                 for j in range(s):
                     if dim == 1:   s2d = vol[:, idx[j], :, :]
@@ -385,16 +391,16 @@ def log_comet_grid_samples(args, experiment, device, exp_path: str,
                     else:          s2d = vol[:, :, :, idx[j]]
                     slices.append(s2d)
 
-                grid = _grid_from_slices(slices, nrow=nrow)
-                grid_np = grid.permute(1, 2, 0).cpu().numpy()
+                grid = torchvision.utils.make_grid(slices, nrow=nrow, normalize=False, padding=1)
+                arr = _to_display_np(grid)
 
-                fig, ax = plt.subplots(figsize=(8, 4.0))
-                if grid_np.shape[2] == 1:
-                    ax.imshow(grid_np.squeeze(-1), **viz_cfg)
+                fig, ax = plt.subplots(figsize=(8, 4.2))
+                if arr.ndim == 2:
+                    ax.imshow(arr, cmap='gray', vmin=0, vmax=1)
                 else:
-                    ax.imshow(grid_np)
-                ax.axis('off')
+                    ax.imshow(arr)
                 ax.set_title(f"{axis_name} slices (6×6)", fontsize=11)
+                ax.axis('off')
                 plt.tight_layout(pad=0.2)
 
                 path = f"{exp_path}/gen_sample_{i}_epoch_{epoch}_{axis_name}.png"
@@ -406,77 +412,33 @@ def log_comet_grid_samples(args, experiment, device, exp_path: str,
                     pass
 
 
-def log_preview_real_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch,
-                        _apply_low_pass_on_reals, args, dpi: int = 400):
-    try:
-        nrow = int(getattr(args, "viz_nrow", 6))
-        fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(8, 12))
-
-        # choose a batch from x to allow optional auto-infer of phase values
-        probe_batch = next(iter(x_loader))
-        probe_images = probe_batch[0] if isinstance(probe_batch, (list, tuple)) else probe_batch
-        viz_cfg = _viz_setup(args, sample_for_autorange=probe_images[:1])
-
-        for ax, (ld, tag) in zip(axes, [(x_loader, 'x'), (y_loader, 'y'), (z_loader, 'z')]):
-            batch = next(iter(ld))
-            if isinstance(batch, (list, tuple)):
-                batch = batch[0]
-            imgs = batch[: min(nrow*nrow, batch.size(0))].to(torch.float32)
-            real_imgs = _apply_low_pass_on_reals(imgs, epoch, args)
-
-            grid = torchvision.utils.make_grid(real_imgs, nrow=nrow, normalize=False, padding=1)
-            grid_np = grid.permute(1, 2, 0).cpu().numpy()
-            if grid_np.shape[2] == 1:
-                ax.imshow(grid_np.squeeze(-1), **viz_cfg)
-            else:
-                # if RGB, ignore norm/vmin/vmax and show directly
-                ax.imshow(grid_np)
-            ax.axis('off')
-            ax.set_title(f"Real preview ({tag}) — {nrow}×{nrow}", fontsize=11)
-
-        plt.tight_layout(pad=0.2, h_pad=0.35)
-        path = f"{exp_path}/preview_epoch_{epoch}.png"
-        plt.savefig(path, dpi=dpi, bbox_inches='tight')
-        plt.close(fig)
-        experiment.log_image(path, name=f"real_preview_epoch_{epoch}")
-    except StopIteration:
-        pass
-
-
 def log_intensity_stats_and_plot(experiment,
                                  real_tensor: torch.Tensor,
                                  fake_tensor: torch.Tensor,
                                  exp_path: str,
                                  epoch: int,
                                  bins: int = 50,
-                                 dpi: int = 400):
+                                 dpi: int = 350):
     """
-    Compute mean/std of pixel intensities for REAL vs FAKE and
-    save an overlaid histogram plot (density). Returns ((mu_r, std_r), (mu_f, std_f)).
-    Accepts 4D (B,C,H,W) or 5D (B,C,D,H,W) tensors.
+    Compute mean/std of pixel/voxel intensities for REAL vs FAKE and
+    save an overlaid histogram. Accepts 4D (B,C,H,W) or 5D (B,C,D,H,W).
+    Assumes tensors in [-1,1].
     """
     with torch.no_grad():
         def _flatten(x: torch.Tensor) -> np.ndarray:
-            if x.dim() == 5:   # (B,C,D,H,W) -> flatten all voxels
-                arr = x.detach().to(torch.float32).cpu().view(-1)
-            elif x.dim() == 4: # (B,C,H,W) -> flatten all pixels
-                arr = x.detach().to(torch.float32).cpu().view(-1)
-            else:
-                raise ValueError(f"Expected 4D or 5D tensor, got shape {tuple(x.shape)}")
-            return arr.numpy()
+            return x.detach().to(torch.float32).cpu().view(-1).numpy()
 
         r = _flatten(real_tensor)
         f = _flatten(fake_tensor)
         mu_r, sd_r = float(r.mean()), float(r.std())
         mu_f, sd_f = float(f.mean()), float(f.std())
 
-        fig, ax = plt.subplots(figsize=(8, 4.5))
-        ax.hist(r, bins=bins, density=True, alpha=0.5, label=f"Real μ={mu_r:.3f}, σ={sd_r:.3f}")
-        ax.hist(f, bins=bins, density=True, alpha=0.5, label=f"Fake μ={mu_f:.3f}, σ={sd_f:.3f}")
-        ax.axvline(mu_r, linestyle='--', linewidth=1)
-        ax.axvline(mu_f, linestyle='--', linewidth=1)
+        fig, ax = plt.subplots(figsize=(7.5, 4.0))
+        # fixed range so comparisons are consistent
+        ax.hist(r, bins=bins, range=(-1, 1), density=True, alpha=0.5, label=f"Real μ={mu_r:.3f}, σ={sd_r:.3f}")
+        ax.hist(f, bins=bins, range=(-1, 1), density=True, alpha=0.5, label=f"Fake μ={mu_f:.3f}, σ={sd_f:.3f}")
         ax.set_title("Pixel intensity distribution — Real vs Fake", fontsize=12)
-        ax.set_xlabel("Intensity")
+        ax.set_xlabel("Intensity ([-1,1])")
         ax.set_ylabel("Density")
         ax.legend(frameon=False)
         plt.tight_layout()
@@ -1366,9 +1328,9 @@ if __name__ == '__main__':
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
-            'x': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_45.tiff'],
-            'y': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tiff'],
-            'z': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_274.tiff']
+            'x': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_45.tif'],
+            'y': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tif'],
+            'z': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_274.tif']
         }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
         g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
 
