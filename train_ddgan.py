@@ -54,6 +54,7 @@ from torch.amp.grad_scaler import GradScaler
 from tqdm.auto import tqdm
 import torchvision
 import matplotlib.pyplot as plt
+from matplotlib import colors as mcolors
 import porespy as ps
 
 
@@ -303,20 +304,62 @@ def log_comet_gradients(experiment, models: dict, step: int):
                 experiment.log_metric(f"{name}/{layer_name}_grad_mean_step", norm, step=step)
 
 
-def log_comet_grid_samples(args, experiment, device, exp_path: str,
+def _parse_phase_values(val):
+    if val is None: 
+        return None
+    if isinstance(val, (list, tuple)): 
+        return [float(x) for x in val]
+    # comma-separated string
+    return [float(x) for x in str(val).split(",") if str(x).strip() != ""]
+
+def _viz_setup(args, sample_for_autorange=None):
+    """
+    Decide how to draw: either fixed grayscale range [-1,1]
+    or discrete phases with a stable colormap.
+    Returns dict usable by imshow: {'cmap':..., 'norm':..., 'vmin':..., 'vmax':...}
+    """
+    use_discrete = bool(getattr(args, "viz_discrete_phases", False))
+    phase_vals = _parse_phase_values(getattr(args, "viz_phase_values", None))
+    if use_discrete:
+        # If no explicit values, try to infer a small set from sample tensor (optional).
+        if phase_vals is None and sample_for_autorange is not None:
+            uniq = torch.unique(sample_for_autorange.detach().cpu())
+            # keep up to 8 most common unique values (sorted); this is only for fallback
+            phase_vals = sorted(uniq.tolist())[:8]
+        if not phase_vals:
+            # final fallback
+            phase_vals = [-1.0, 0.0, 1.0]
+        phase_vals = sorted(phase_vals)
+        n = len(phase_vals)
+        cmap = plt.get_cmap("tab10", n)
+        # Boundaries are midpoints between successive phase values; clamp a bit past [-1,1]
+        mids = [(phase_vals[i] + phase_vals[i+1]) * 0.5 for i in range(n-1)]
+        left  = phase_vals[0]  - (mids[0] - phase_vals[0]) if n > 1 else phase_vals[0] - 1.0
+        right = phase_vals[-1] + (phase_vals[-1] - mids[-1]) if n > 1 else phase_vals[-1] + 1.0
+        edges = [max(-1.1, left)] + mids + [min(1.1, right)]
+        norm = mcolors.BoundaryNorm(edges, cmap.N)
+        return dict(cmap=cmap, norm=norm, vmin=None, vmax=None)
+    # default: fixed grayscale window (no autoscale)
+    vmin = float(getattr(args, "viz_fixed_min", -1.0))
+    vmax = float(getattr(args, "viz_fixed_max",  1.0))
+    return dict(cmap="gray", norm=None, vmin=vmin, vmax=vmax)
+
+def _grid_from_slices(slices, nrow=6):
+    # slices: list of (C,H,W) tensors in native scale [-1,1]; no normalize=True
+    grid = torchvision.utils.make_grid(slices, nrow=nrow, normalize=False, padding=1)
+    return grid  # (C, Hgrid, Wgrid)
+
+
+def save_log_comet_grid_samples(args, experiment, device, exp_path: str,
                                 netG: nn.Module, pos_coeff: PosteriorCoefficients,
                                 epoch: int, S: int = 36, dpi: int = 400):
     """
-    For each generated volume, save ONE composite figure with 3 subplots:
-      - depth (x-slices), height (y-slices), width (z-slices)
-    Each subplot is a 6x6 grid (up to 36 slices, evenly spaced).
+    Rollback style: for each generated volume, save THREE images (depth/height/width).
+    Each subplot is a 6×6 grid (up to 36 evenly spaced slices), plotted with a fixed
+    intensity window (or discrete phases if enabled) so colors don't shift when a phase is absent.
     """
-    def _make_slice_grid(slices, nrow=6):
-        # slices: list of (C,H,W) tensors in [-1,1]
-        grid = torchvision.utils.make_grid(slices, nrow=nrow, normalize=True)
-        return grid  # (C, Hgrid, Wgrid)
-
     with torch.no_grad():
+        nrow = int(getattr(args, "viz_nrow", 6))
         x0 = create_random_3d_noise(
             args.generated_images, args.num_channels,
             args.image_size, args.image_size, args.image_size, device
@@ -325,66 +368,71 @@ def log_comet_grid_samples(args, experiment, device, exp_path: str,
                                     args.nz, t_stride=1, reuse_z=True, amp_enabled=True)
 
         BS = min(args.generated_images, 4)
-        S = int(S)
+        viz_cfg = _viz_setup(args, sample_for_autorange=fake[:1])
+
         for i in range(BS):
             vol = fake[i]  # (C,D,H,W)
             C, D, H, W = vol.shape
-            fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(8, 12))  # tidy vertical stack
 
-            # axis info: name, dim-index
-            for ax, (axis_name, dim) in zip(axes, [("depth", 1), ("height", 2), ("width", 3)]):
+            for axis_name, dim in [("depth", 1), ("height", 2), ("width", 3)]:
                 dim_size = vol.shape[dim]
-                s = min(S, dim_size)
+                s = min(int(S), dim_size)
                 idx = torch.linspace(0, dim_size - 1, s, device=vol.device).long()
                 slices = []
                 for j in range(s):
-                    if dim == 1:
-                        s2d = vol[:, idx[j], :, :]
-                    elif dim == 2:
-                        s2d = vol[:, :, idx[j], :]
-                    else:
-                        s2d = vol[:, :, :, idx[j]]
+                    if dim == 1:   s2d = vol[:, idx[j], :, :]
+                    elif dim == 2: s2d = vol[:, :, idx[j], :]
+                    else:          s2d = vol[:, :, :, idx[j]]
                     slices.append(s2d)
-                grid = _make_slice_grid(slices, nrow=6)  # 6x6
-                grid_np = grid.permute(1, 2, 0).detach().cpu().numpy()
+
+                grid = _grid_from_slices(slices, nrow=nrow)
+                grid_np = grid.permute(1, 2, 0).cpu().numpy()
+
+                fig, ax = plt.subplots(figsize=(8, 4.0))
                 if grid_np.shape[2] == 1:
-                    ax.imshow(grid_np.squeeze(-1), cmap='gray', vmin=0, vmax=1)
+                    ax.imshow(grid_np.squeeze(-1), **viz_cfg)
                 else:
                     ax.imshow(grid_np)
-                ax.set_title(f"{axis_name} slices (6×6)", fontsize=11)
                 ax.axis('off')
+                ax.set_title(f"{axis_name} slices (6×6)", fontsize=11)
+                plt.tight_layout(pad=0.2)
 
-            plt.tight_layout(pad=0.2, h_pad=0.35)
-            path = f"{exp_path}/gen_composite_sample_{i}_epoch_{epoch}.png"
-            plt.savefig(path, dpi=dpi, bbox_inches='tight')
-            plt.close(fig)
-            try:
-                experiment.log_image(path, name=f"gen_composite_sample_{i}_epoch_{epoch}")
-            except Exception:
-                pass
+                path = f"{exp_path}/gen_sample_{i}_epoch_{epoch}_{axis_name}.png"
+                plt.savefig(path, dpi=dpi, bbox_inches='tight')
+                plt.close(fig)
+                try:
+                    experiment.log_image(path, name=f"{axis_name}_sample_{i}_epoch_{epoch}")
+                except Exception:
+                    pass
 
 
-def log_preview_sampled_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch,
+def save_preview_images(experiment, x_loader, y_loader, z_loader, exp_path, epoch,
                         _apply_low_pass_on_reals, args, dpi: int = 400):
     try:
-        fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(8, 12))  # x/y/z vertically
+        nrow = int(getattr(args, "viz_nrow", 6))
+        fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(8, 12))
+
+        # choose a batch from x to allow optional auto-infer of phase values
+        probe_batch = next(iter(x_loader))
+        probe_images = probe_batch[0] if isinstance(probe_batch, (list, tuple)) else probe_batch
+        viz_cfg = _viz_setup(args, sample_for_autorange=probe_images[:1])
+
         for ax, (ld, tag) in zip(axes, [(x_loader, 'x'), (y_loader, 'y'), (z_loader, 'z')]):
             batch = next(iter(ld))
             if isinstance(batch, (list, tuple)):
                 batch = batch[0]
-            # take up to 36 images for a 6x6 grid
-            imgs = batch[: min(36, batch.size(0))].to(torch.float32)
-            # (optional) if you want to show the *transformed* reals, swap 'imgs' -> 'real_imgs'
+            imgs = batch[: min(nrow*nrow, batch.size(0))].to(torch.float32)
             real_imgs = _apply_low_pass_on_reals(imgs, epoch, args)
 
-            grid = torchvision.utils.make_grid(real_imgs, nrow=6, normalize=True)  # 6x6 tidy
+            grid = torchvision.utils.make_grid(real_imgs, nrow=nrow, normalize=False, padding=1)
             grid_np = grid.permute(1, 2, 0).cpu().numpy()
             if grid_np.shape[2] == 1:
-                ax.imshow(grid_np.squeeze(-1), cmap='gray', vmin=0, vmax=1)
+                ax.imshow(grid_np.squeeze(-1), **viz_cfg)
             else:
+                # if RGB, ignore norm/vmin/vmax and show directly
                 ax.imshow(grid_np)
             ax.axis('off')
-            ax.set_title(f"Real preview ({tag}) — 6×6", fontsize=11)
+            ax.set_title(f"Real preview ({tag}) — {nrow}×{nrow}", fontsize=11)
 
         plt.tight_layout(pad=0.2, h_pad=0.35)
         path = f"{exp_path}/preview_epoch_{epoch}.png"
@@ -393,6 +441,7 @@ def log_preview_sampled_images(experiment, x_loader, y_loader, z_loader, exp_pat
         experiment.log_image(path, name=f"real_preview_epoch_{epoch}")
     except StopIteration:
         pass
+
 
 def log_intensity_stats_and_plot(experiment,
                                  real_tensor: torch.Tensor,
@@ -1300,7 +1349,7 @@ if __name__ == '__main__':
         # Experiment & reproducibility
         # ──────────────────────────────
         g = p.add_argument_group('Experiment')
-        g.add_argument('--exp', type=str, default='cement_exp', help='Experiment name; used in logging/checkpoints.')
+        g.add_argument('--exp', type=str, default='mp_illite_exp', help='Experiment name; used in logging/checkpoints.')
         g.add_argument('--seed', type=int, default=1024, help='Random seed.')
         add_bool_arg(g, 'deterministic', False, 'Enable deterministic/cuDNN-safe ops (slower).')
         add_bool_arg(g, 'resume', False, 'Resume from latest checkpoint in the experiment directory.')
@@ -1316,11 +1365,10 @@ if __name__ == '__main__':
         g.add_argument('--image_size', type=int, default=64, help='Square crop size (pixels).')
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
-        
         g.add_argument('--data_paths', type=dict, default={
-            'x': glob('/export/home/aaouf/workspace/images/cement_slices/slice_x*'),
-            'y': glob('/export/home/aaouf/workspace/images/cement_slices/slice_y*'),
-            'z': glob('/export/home/aaouf/workspace/images/cement_slices/slice_z*')
+            'x': ['/export/home/aaouf/workspace/images/mp_illite_slices/slice_xy_center.tiff'],
+            'y': ['/export/home/aaouf/workspace/images/mp_illite_slices/slice_xz_center.tiff'],
+            'z': ['/export/home/aaouf/workspace/images/mp_illite_slices/slice_yz_center.tiff']
         }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
         g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
 
@@ -1328,11 +1376,11 @@ if __name__ == '__main__':
         # Diffusion / schedule / GAN loss
         # ──────────────────────────────
         g = p.add_argument_group('Diffusion & Loss')
-        g.add_argument('--num_timesteps', type=int, default=12, help='Number of diffusion steps (T).')
+        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
         g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Noise schedule.')
         g.add_argument('--beta_min', type=float, default=0.1, help='β_min (used by VP/geometric schedules).')
         g.add_argument('--beta_max', type=float, default=20.0, help='β_max (used by VP/geometric schedules).')
-        g.add_argument('--loss_function', type=str, default='hinge', choices=['ns', 'hinge'], help='Adversarial loss: "ns"=non-saturating logistic (StyleGAN-style), "hinge" (BigGAN-style).')
+        g.add_argument('--loss_function', type=str, default='sn', choices=['ns', 'hinge'], help='Adversarial loss: "ns"=non-saturating logistic (StyleGAN-style), "hinge" (BigGAN-style).')
 
         # ──────────────────────────────
         # Models (shared high-level)
@@ -1347,8 +1395,8 @@ if __name__ == '__main__':
         # Optimizer & schedule
         # ──────────────────────────────
         g = p.add_argument_group('Optimization')
-        g.add_argument('--lr_g', type=float, default=5e-5, help='Generator learning rate.')
-        g.add_argument('--lr_d', type=float, default=1e-4, help='Discriminator learning rate (TTUR).')
+        g.add_argument('--lr_g', type=float, default=1e-4, help='Generator learning rate.')
+        g.add_argument('--lr_d', type=float, default=2e-4, help='Discriminator learning rate (TTUR).')
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max epochs.')
@@ -1361,7 +1409,7 @@ if __name__ == '__main__':
         # Regularization, stability & augmentation
         # ──────────────────────────────
         g = p.add_argument_group('Stability & Augment')
-        g.add_argument('--r1_gamma', type=float, default=12, help='R1 penalty strength on real images (zero-centered grad penalty).')
+        g.add_argument('--r1_gamma', type=float, default=6, help='R1 penalty strength on real images (zero-centered grad penalty).')
         g.add_argument('--lazy_reg', type=int, default=10, help='Apply R1 every N D steps (lazy regularization).')
         g.add_argument('--g_clip', type=float, default=1.0, help='Global grad-norm clip for G (0 or <0 to disable).')
         add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (e.g., flips/transpose) applied symmetrically to real/fake in D.')
@@ -1398,7 +1446,7 @@ if __name__ == '__main__':
         g = p.add_argument_group('Architecture (advanced)')
         g.add_argument('--num_channels_dae', type=int, default=32, help='Initial channels in denoising backbone.')
         g.add_argument('--n_mlp', type=int, default=3, help='MLP layers for z conditioning.')
-        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4, 4], help='Per-stage channel multipliers.')
+        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='Per-stage channel multipliers.')
         g.add_argument('--num_res_blocks', type=int, default=2, help='ResNet blocks per resolution stage.')
         g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='Resolutions (in px) with self-attention.')
         g.add_argument('--dropout', type=float, default=0.0, help='Dropout rate in ResNet blocks.')
