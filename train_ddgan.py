@@ -909,8 +909,8 @@ def train(args):
     # Real-time binary mask utilities
     @torch.no_grad()
     def _binary_mask(x):
-        # return (x < two_phase_threshold).to(torch.float32)
-        return (x == 0).to(torch.float32)
+        return (x < two_phase_threshold).to(torch.float32)
+        # return (x == 0).to(torch.float32)
     @torch.no_grad()
     def _porosity_2d(imgs):
         b = (_binary_mask(imgs) == 1).sum(dim=(1, 2)) / imgs[0].numel(); return b
@@ -1105,8 +1105,8 @@ def train(args):
                 with autocast_ctx:
                     x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
                     d_loss_fake_accum = 0.0
+                    latent_z = torch.randn(args.generated_images, args.nz, device=device)
                     for t_idx in t_indices:
-                        latent_z = torch.randn(args.generated_images, args.nz, device=device)
                         t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
                         with torch.no_grad():
                             x0_pred = netG(x_3d_prev, t_vec, latent_z)
@@ -1167,8 +1167,8 @@ def train(args):
                 x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
                 g_loss_accum = 0.0
                 steps_list = t_indices; S = len(steps_list)
+                latent_z = torch.randn(args.generated_images, args.nz, device=device)
                 for s, t_idx in enumerate(steps_list):
-                    latent_z = torch.randn(args.generated_images, args.nz, device=device)
                     t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
                     x0_pred = netG(x_3d_prev, t_vec, latent_z)
                     x_3d = sample_posterior(pos_coeff, x0_pred, x_3d_prev, t_vec)
@@ -1332,7 +1332,7 @@ if __name__ == '__main__':
             'y': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tif'],
             'z': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_274.tif']
         }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
-        g.add_argument('--crops_per_image', type=int, default=512, help='Random crops per source image per epoch (per axis).')
+        g.add_argument('--crops_per_image', type=int, default=1024, help='Random crops per source image per epoch (per axis).')
 
         # ──────────────────────────────
         # Diffusion / schedule / GAN loss
@@ -1342,7 +1342,7 @@ if __name__ == '__main__':
         g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Noise schedule.')
         g.add_argument('--beta_min', type=float, default=0.1, help='β_min (used by VP/geometric schedules).')
         g.add_argument('--beta_max', type=float, default=20.0, help='β_max (used by VP/geometric schedules).')
-        g.add_argument('--loss_function', type=str, default='sn', choices=['ns', 'hinge'], help='Adversarial loss: "ns"=non-saturating logistic (StyleGAN-style), "hinge" (BigGAN-style).')
+        g.add_argument('--loss_function', type=str, default='hinge', choices=['ns', 'hinge'], help='Adversarial loss: "ns"=non-saturating logistic (StyleGAN-style), "hinge" (BigGAN-style).')
 
         # ──────────────────────────────
         # Models (shared high-level)
@@ -1357,12 +1357,12 @@ if __name__ == '__main__':
         # Optimizer & schedule
         # ──────────────────────────────
         g = p.add_argument_group('Optimization')
-        g.add_argument('--lr_g', type=float, default=1e-4, help='Generator learning rate.')
-        g.add_argument('--lr_d', type=float, default=2e-4, help='Discriminator learning rate (TTUR).')
+        g.add_argument('--lr_g', type=float, default=4e-5, help='Generator learning rate.')
+        g.add_argument('--lr_d', type=float, default=1e-5, help='Discriminator learning rate (TTUR).')
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max epochs.')
-        g.add_argument('--batch_size', type=int, default=32, help='(Nominal) batch size; actual slice loader derives its own.')
+        g.add_argument('--batch_size', type=int, default=64, help='(Nominal) batch size; actual slice loader derives its own.')
         g.add_argument('--generated_images', type=int, default=2, help='#volumes generated per G step for D-fake.')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
@@ -1371,17 +1371,17 @@ if __name__ == '__main__':
         # Regularization, stability & augmentation
         # ──────────────────────────────
         g = p.add_argument_group('Stability & Augment')
-        g.add_argument('--r1_gamma', type=float, default=6, help='R1 penalty strength on real images (zero-centered grad penalty).')
+        g.add_argument('--r1_gamma', type=float, default=16, help='R1 penalty strength on real images (zero-centered grad penalty).')
         g.add_argument('--lazy_reg', type=int, default=10, help='Apply R1 every N D steps (lazy regularization).')
         g.add_argument('--g_clip', type=float, default=1.0, help='Global grad-norm clip for G (0 or <0 to disable).')
         add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (e.g., flips/transpose) applied symmetrically to real/fake in D.')
-        g.add_argument('--logit_clamp', type=float, default=15, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
+        g.add_argument('--logit_clamp', type=float, default=5, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
         # 3D slicing & time conditioning
         # ──────────────────────────────
         g = p.add_argument_group('Slicing / Time')
-        g.add_argument('--num_slices_per_direction', type=int, default=8, help='#slices drawn along each axis per volume.')
+        g.add_argument('--num_slices_per_direction', type=int, default=16, help='#slices drawn along each axis per volume.')
         g.add_argument('--slice_sampling_strategy', type=str, default='stratified',
                     choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
         g.add_argument('--t_subsample', type=int, default=1, help='Stride for t during the D-fake/D-real sweeps (1 means all t).')
@@ -1406,12 +1406,12 @@ if __name__ == '__main__':
         # Generator / denoiser architecture (advanced)
         # ──────────────────────────────
         g = p.add_argument_group('Architecture (advanced)')
-        g.add_argument('--num_channels_dae', type=int, default=32, help='Initial channels in denoising backbone.')
+        g.add_argument('--num_channels_dae', type=int, default=64, help='Initial channels in denoising backbone.')
         g.add_argument('--n_mlp', type=int, default=3, help='MLP layers for z conditioning.')
         g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='Per-stage channel multipliers.')
         g.add_argument('--num_res_blocks', type=int, default=2, help='ResNet blocks per resolution stage.')
-        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='Resolutions (in px) with self-attention.')
-        g.add_argument('--dropout', type=float, default=0.0, help='Dropout rate in ResNet blocks.')
+        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[], help='Resolutions (in px) with self-attention.')
+        g.add_argument('--dropout', type=float, default=0.1, help='Dropout rate in ResNet blocks.')
         add_bool_arg(g, 'resamp_with_conv', True, 'Use conv-based up/downsampling (instead of nearest/bilinear).')
         add_bool_arg(g, 'conditional', True, 'Enable noise/time conditioning.')
         add_bool_arg(g, 'fir', False, 'Use FIR up/downsampling kernels.')
