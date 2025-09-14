@@ -57,12 +57,11 @@ import matplotlib.pyplot as plt
 from matplotlib import colors as mcolors
 import porespy as ps
 
-
 # -------------------------------
 # Project imports (expected available)
 # -------------------------------
 from datasets_prep.ms_dataset import SliceDataset
-from score_sde.models.discriminator import Discriminator_small, Discriminator_large
+from score_sde.models.discriminator import Discriminator_small, Discriminator_medium, Discriminator_large
 from score_sde.models.ncsnpp_generator_adagn import NCSNpp
 from score_sde.models.utils import (
     extract_plane_slices_controlled,
@@ -234,10 +233,12 @@ def get_models(args, device: torch.device):
 
     netG = NCSNpp(args).to(device)
     act = nn.LeakyReLU(0.2)
-    if args.image_size < 64:
-        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D)
+    if args.image_size < 65:
+        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D, predict_plane=args.predict_plane)
+    elif args.image_size < 129:
+        netD = Discriminator_medium(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D, predict_plane=args.predict_plane)
     else:
-        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D)
+        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D, predict_plane=args.predict_plane)
     netD = netD.to(device)
 
     optG = optim.Adam(netG.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_g', 0.0))
@@ -302,13 +303,6 @@ def log_comet_gradients(experiment, models: dict, step: int):
             experiment.log_metric(f"{name}_grad_l2_step", g_l2, step=step)
             for layer_name, norm in list(layer.items())[:16]:
                 experiment.log_metric(f"{name}/{layer_name}_grad_mean_step", norm, step=step)
-
-
-
-import numpy as np
-import torch
-import torchvision
-import matplotlib.pyplot as plt
 
 # --- tiny helper: tensor (C,H,W) or grid in [-1,1] -> numpy in [0,1] ---
 def _to_display_np(t: torch.Tensor) -> np.ndarray:
@@ -949,14 +943,15 @@ def train(args):
         return a, b
 
     def _microbatch_loop(curr, prev, labs, t_vec, mb, forward_fn):
-        N = curr.size(0); outs = []
+        N = curr.size(0); outs = []; plane_preds = []
         for i in range(0, N, mb):
             j = min(i + mb, N)
-            logits = forward_fn(curr[i:j], prev[i:j], labs[i:j], t_vec[i:j])
+            logits, plane_pred = forward_fn(curr[i:j], prev[i:j], labs[i:j], t_vec[i:j])
             if logit_clamp is not None:
                 logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
             outs.append(logits)
-        return torch.cat(outs, dim=0)
+            plane_preds.append(plane_pred)
+        return torch.cat(outs, dim=0), torch.cat(plane_preds, dim=0)
 
     @torch.no_grad()
     def _gaussian_blur_2d(imgs: torch.Tensor, sigma: float, kmax: int = 9):
@@ -1050,6 +1045,20 @@ def train(args):
         pbar_outer = tqdm(pbar_outer, desc='Epochs', dynamic_ncols=True)
 
     for epoch in pbar_outer:
+        # calculate the temp of tanh for this epoch start at args.tanh_temp_start and it should be 1 for epochs >= args.tanh_temp_inc_till
+        if epoch >= getattr(args, 'tanh_temp_inc_till', 0):
+            tanh_temp = 1.0
+        else:
+            temp_start = getattr(args, 'tanh_temp_start', 5.0)
+            temp_inc = (1.0 - temp_start) / max(1, (getattr(args, 'tanh_temp_inc_till', 1) - 1))
+            tanh_temp = temp_start + epoch * temp_inc
+        # calculate the weight for the aux classification loss for this epoch
+        if epoch >= getattr(args, 'loss_auxiliary_inc_till', 0):
+            aux_classif_weight = getattr(args, 'loss_auxiliary_weight_end', 0.0)
+        else:
+            w_start = getattr(args, 'loss_auxiliary_weight_start', 0.0)
+            w_inc = (getattr(args, 'loss_auxiliary_weight_end', 0.1) - w_start) / max(1, (getattr(args, 'loss_auxiliary_inc_till', 1) - 1))
+            aux_classif_weight = w_start + epoch * w_inc
         iters_per_epoch = min(len(x_loader), len(y_loader), len(z_loader))
         inner = range(iters_per_epoch)
         if getattr(args, 'verbose', True):
@@ -1058,6 +1067,7 @@ def train(args):
         for _ in inner:
             x_img = next(x_iter); y_img = next(y_iter); z_img = next(z_iter)
             real_imgs, plane_labels = _concat_and_shuffle(x_img, y_img, z_img, device)
+            plane_labels_encoded = F.one_hot(plane_labels, num_classes=3).to(torch.float32)
             real_imgs = _apply_low_pass_on_reals(real_imgs, epoch, args)
 
             t_indices = list(range(args.num_timesteps - 1, -1, -t_stride))
@@ -1077,6 +1087,7 @@ def train(args):
 
                 # Real: same # sub-iters as fake, random t each
                 d_loss_real_accum = 0.0
+                d_loss_real_aux_accum = 0.0
                 x_t_for_r1 = x_tp1_for_r1 = t_for_r1 = labs_for_r1 = None
                 with autocast_ctx:
                     for _k in range(num_t_subiters):
@@ -1085,7 +1096,7 @@ def train(args):
                         x_t.requires_grad_(True)
                         def fwd(curr_mb, prev_mb, labs_mb, t_mb):
                             return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
-                        logits = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
+                        logits, plane_preds = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
                         if args.loss_function == "sn":
@@ -1094,6 +1105,8 @@ def train(args):
                             d_loss_real = F.relu(1.0 - logits).mean()
                         else:
                             raise ValueError(f"Unknown loss function: {args.loss_function}")
+                        # Auxiliary classification loss
+                        d_loss_real_aux_accum = d_loss_real_aux_accum + F.cross_entropy(plane_labels_encoded, plane_labels, reduction='mean')
                         d_loss_real_accum = d_loss_real_accum + d_loss_real
                         with torch.no_grad():
                             for t_val in torch.unique(t_real):
@@ -1105,11 +1118,12 @@ def train(args):
                 with autocast_ctx:
                     x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
                     d_loss_fake_accum = 0.0
+                    d_loss_fake_aux_accum = 0.0
                     latent_z = torch.randn(args.generated_images, args.nz, device=device)
                     for t_idx in t_indices:
                         t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
                         with torch.no_grad():
-                            x0_pred = netG(x_3d_prev, t_vec, latent_z)
+                            x0_pred = netG(x_3d_prev, t_vec, latent_z, tanh_temp)
                             x_3d = sample_posterior(pos_coeff, x0_pred, x_3d_prev, t_vec)
                         max_size = x_3d.shape[-1]
                         idx_mat = create_balanced_slice_indices(args.generated_images, slices_per_sample, max_size, device=x_3d.device, strategy=slice_strategy)
@@ -1125,12 +1139,13 @@ def train(args):
                         fake_curr = torch.cat([cur_x, cur_y, cur_z], dim=0)
                         fake_prev = torch.cat([prev_x, prev_y, prev_z], dim=0)
                         labs = torch.cat([lab_x, lab_y, lab_z], dim=0)
+                        labs_encoded = F.one_hot(labs, num_classes=3).to(torch.float32)
                         perm = torch.randperm(fake_curr.size(0), device=device)
-                        fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]
+                        fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]; labs_encoded = labs_encoded[perm]
                         t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
                         def fwd(curr_mb, prev_mb, labs_mb, t_mb):
                             return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
-                        logits = _microbatch_loop(fake_curr.detach(), fake_prev.detach(), labs, t_full, mb_slices, fwd)
+                        logits, plane_preds = _microbatch_loop(fake_curr.detach(), fake_prev.detach(), labs, t_full, mb_slices, fwd)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
                         if args.loss_function == "sn":
@@ -1140,11 +1155,14 @@ def train(args):
                         else:
                             raise ValueError(f"Unknown loss function: {args.loss_function}")
                         d_loss_fake_accum = d_loss_fake_accum + d_loss_fake
+                        d_loss_fake_aux_accum = d_loss_fake_aux_accum + F.cross_entropy(labs_encoded, plane_preds, reduction='mean')
                         with torch.no_grad():
                             fake_logit_sum[t_idx] += logits.mean(); fake_count[t_idx] += 1
                         x_3d_prev = x_3d.detach()
                     d_loss_real_mean = d_loss_real_accum / max(1, len(t_indices))
+                    d_loss_real_aux_mean = d_loss_real_aux_accum / max(1, len(t_indices))
                     d_loss_fake_mean = d_loss_fake_accum / max(1, len(t_indices))
+                    d_loss_fake_aux_mean = d_loss_fake_aux_accum / max(1, len(t_indices))
 
                 # Lazy R1
                 d_reg = torch.zeros((), device=device)
@@ -1155,7 +1173,7 @@ def train(args):
                     grad = torch.autograd.grad(D_real_reg, x_t_reg, create_graph=True)[0]
                     d_reg = (grad.view(grad.size(0), -1).norm(2, dim=1) ** 2).mean() * (float(getattr(args, 'r1_gamma', 0.5)) / 2)
 
-                d_total = d_loss_real_mean + d_loss_fake_mean + d_reg
+                d_total = d_loss_real_mean + d_loss_fake_mean + d_reg + aux_classif_weight * (d_loss_real_aux_mean + d_loss_fake_aux_mean)
                 scalerD.scale(d_total).backward()
                 scalerD.step(optD); scalerD.update()
 
@@ -1170,7 +1188,7 @@ def train(args):
                 latent_z = torch.randn(args.generated_images, args.nz, device=device)
                 for s, t_idx in enumerate(steps_list):
                     t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
-                    x0_pred = netG(x_3d_prev, t_vec, latent_z)
+                    x0_pred = netG(x_3d_prev, t_vec, latent_z, tanh_temp)
                     x_3d = sample_posterior(pos_coeff, x0_pred, x_3d_prev, t_vec)
                     max_size = x_3d.shape[-1]
                     idx_mat = create_balanced_slice_indices(args.generated_images, slices_per_sample, max_size, device=x_3d.device, strategy=slice_strategy)
@@ -1183,12 +1201,13 @@ def train(args):
                     fake_curr = torch.cat([cur_x, cur_y, cur_z], dim=0)
                     fake_prev = torch.cat([prev_x, prev_y, prev_z], dim=0)
                     labs = torch.cat([lab_x, lab_y, lab_z], dim=0)
+                    labs_encoded = F.one_hot(labs, num_classes=3).to(torch.float32)
                     perm = torch.randperm(fake_curr.size(0), device=device)
-                    fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]
+                    fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]; labs_encoded = labs_encoded[perm]
                     t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
                     def fwd(curr_mb, prev_mb, labs_mb, t_mb):
                         return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
-                    logits = _microbatch_loop(fake_curr, fake_prev.detach(), labs, t_full, mb_slices, fwd)
+                    logits, _ = _microbatch_loop(fake_curr, fake_prev.detach(), labs, t_full, mb_slices, fwd)
                     if logit_clamp is not None:
                         logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
                     if args.loss_function == "sn":
@@ -1308,136 +1327,149 @@ if __name__ == '__main__':
         p = argparse.ArgumentParser('DDGAN parameters (clean 2025)', formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 
         # ──────────────────────────────
-        # Experiment & reproducibility
+        # Run / Logging
         # ──────────────────────────────
-        g = p.add_argument_group('Experiment')
-        g.add_argument('--exp', type=str, default='mp_illite_exp', help='Experiment name; used in logging/checkpoints.')
+        g = p.add_argument_group('Run / Logging')
+        g.add_argument('--exp', type=str, default='mp_illite_exp', help='Experiment name; used in comet logging/checkpoints.')
         g.add_argument('--seed', type=int, default=1024, help='Random seed.')
         add_bool_arg(g, 'deterministic', False, 'Enable deterministic/cuDNN-safe ops (slower).')
         add_bool_arg(g, 'resume', False, 'Resume from latest checkpoint in the experiment directory.')
         add_bool_arg(g, 'verbose', True, 'Verbose logging to console.')
-        add_bool_arg(g, 'use_ema', False, 'Exponential moving average of G for sampling.')
-        g.add_argument('--ema_decay', type=float, default=0.9999, help='EMA decay for generator weights.')
 
         # ──────────────────────────────
-        # Data I/O
+        # Dataset & Normalization
         # ──────────────────────────────
-        g = p.add_argument_group('Data')
-        g.add_argument('--dataset', type=str, default='2d3d_gen', help='Dataset name/id.')
+        g = p.add_argument_group('Dataset & Normalization')
+        g.add_argument('--dataset', type=str, default='2d3d_gen', help='Dataset id/folder label; affects saved checkpoints & misc.')
         g.add_argument('--image_size', type=int, default=64, help='Square crop size (pixels).')
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
-            'x': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_45.tif'],
-            'y': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tif'],
-            'z': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_274.tif']
-        }, help='Dict of axis -> list of TIFF paths. Usually left at default and set in code/config.')
-        g.add_argument('--crops_per_image', type=int, default=1024, help='Random crops per source image per epoch (per axis).')
+            'x': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center+0.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center+100.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center+200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center+300.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center-100.tiff',  '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center-200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center-300.tiff'],
+            'y': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center+0.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center+100.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center+200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center+300.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center-100.tiff',  '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center-200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center-300.tiff'],
+            'z': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center+0.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center+100.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center+200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center+300.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center-100.tiff',  '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center-200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center-300.tiff'],
+        }, help='Dict axis->list of TIFF paths.')
+        g.add_argument('--crops_per_image', type=int, default=147, help='Random crops per source image per epoch (per axis).')
+        # 3D→2D Slicing (what D sees)
+        g = p.add_argument_group('3D→2D Slicing (Discriminator view)')
+        g.add_argument('--num_slices_per_direction', type=int, default=3, help='# slices drawn along each axis per volume.')
+        g.add_argument('--slice_sampling_strategy', type=str, default='stratified', choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
+        g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
 
         # ──────────────────────────────
-        # Diffusion / schedule / GAN loss
+        # Latent & Temporal Conditioning
         # ──────────────────────────────
-        g = p.add_argument_group('Diffusion & Loss')
-        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
-        g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Noise schedule.')
-        g.add_argument('--beta_min', type=float, default=0.1, help='β_min (used by VP/geometric schedules).')
-        g.add_argument('--beta_max', type=float, default=20.0, help='β_max (used by VP/geometric schedules).')
-        g.add_argument('--loss_function', type=str, default='hinge', choices=['ns', 'hinge'], help='Adversarial loss: "ns"=non-saturating logistic (StyleGAN-style), "hinge" (BigGAN-style).')
-
-        # ──────────────────────────────
-        # Models (shared high-level)
-        # ──────────────────────────────
-        g = p.add_argument_group('Model (shared)')
-        g.add_argument('--ngf', type=int, default=64, help='Base channel multiplier (used by both G and D if ngf_D not provided).')
-        g.add_argument('--t_emb_dim', type=int, default=256, help='Time-embedding dimension.')
+        g = p.add_argument_group('Latent & Temporal Conditioning')
         g.add_argument('--nz', type=int, default=100, help='Latent z dimensionality.')
-        add_bool_arg(g, 'use_sn_D', True, 'Apply Spectral Normalization to **all** Conv/Linear layers in D.')
+        g.add_argument('--t_emb_dim', type=int, default=256, help='Time-embedding dimension (used in G and D blocks).')
+        g.add_argument('--t_subsample', type=int, default=1, help='Stride over diffusion timesteps when sweeping D (1=all).')
+        g.add_argument('--g_unroll_k', type=int, default=0, help='Timesteps to keep in graph (0=disabled).')
+        add_bool_arg(g, 'conditional', True, 'Generator enables noise/time conditioning.')
+        g.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='Generator time embedding type.')
+        g.add_argument('--fourier_scale', type=float, default=16.0, help='Generator fourier embedding scale (if fourier).')
+        g.add_argument('--z_emb_dim', type=int, default=128, help='Generator dimensionality of z embedding for conditioning.')
 
         # ──────────────────────────────
-        # Optimizer & schedule
+        # Generator Architecture (only G)
         # ──────────────────────────────
-        g = p.add_argument_group('Optimization')
-        g.add_argument('--lr_g', type=float, default=4e-5, help='Generator learning rate.')
-        g.add_argument('--lr_d', type=float, default=1e-5, help='Discriminator learning rate (TTUR).')
-        g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
-        g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
-        g.add_argument('--num_epoch', type=int, default=1200, help='Max epochs.')
-        g.add_argument('--batch_size', type=int, default=64, help='(Nominal) batch size; actual slice loader derives its own.')
-        g.add_argument('--generated_images', type=int, default=2, help='#volumes generated per G step for D-fake.')
+        g = p.add_argument_group('Generator Architecture')
+        g.add_argument('--num_channels_dae', type=int, default=32, help='G: initial channels in denoising backbone.')
+        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 4, 8], help='G per-stage channel multipliers.')
+        g.add_argument('--num_res_blocks', type=int, default=2, help='G ResNet blocks per resolution stage.')
+        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='G resolutions (px) with self-attention.')
+        g.add_argument('--dropout', type=float, default=0.05, help='G dropout in ResNet blocks.')
+        add_bool_arg(g, 'resamp_with_conv', True, 'G uses conv-based up/downsampling.')
+        add_bool_arg(g, 'fir', False, 'G uses FIR up/downsampling kernels.')
+        g.add_argument('--fir_kernel', nargs='+', type=int, default=[1, 3, 3, 1], help='FIR kernel coefficients (if --fir).')
+        add_bool_arg(g, 'skip_rescale', True, 'G skip-rescale trick for residual blocks.')
+        g.add_argument('--resblock_type', type=str, default='biggan', choices=['biggan', 'ddpm'], help='G residual block style.')
+        g.add_argument('--progressive', type=str, default='none', choices=['none', 'output_skip', 'residual'], help='G progressive output type.')
+        g.add_argument('--progressive_input', type=str, default='residual', choices=['none', 'input_skip', 'residual'], help='G progressive input type.')
+        g.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'], help='G: how to combine progressive paths.')
+        add_bool_arg(g, 'use_checkpoint', True, 'G uses gradient checkpointing to save memory.')
+        add_bool_arg(g, 'use_ema', False, 'Exponential moving average of G for sampling.')
+        g.add_argument('--ema_decay', type=float, default=0.9999, help='EMA decay for generator weights.')
+
+        # ──────────────────────────────
+        # Generator Output Schedule (tanh temperature)
+        # ──────────────────────────────
+        g = p.add_argument_group('Generator Output Schedule')
+        add_bool_arg(g, 'not_use_tanh', True, 'G removes final tanh (linear output); clamp only when saving.')
+        g.add_argument('--tanh_temp_start', type=float, default=0.35, help='Start temperature L for tanh(L·x) on G logits.')
+        g.add_argument('--tanh_temp_inc_till', type=float, default=5.0, help='Epoch when tanh(L·x) anneals to tanh(x).')
+
+        # ──────────────────────────────
+        # Discriminator Controls & Aux Tasks
+        # (D channels are defined inside the D class; no width flag here)
+        # ──────────────────────────────
+        g = p.add_argument_group('Discriminator Controls & Aux')
+        g.add_argument('--ngf', type=int, default=64, help='[D ONLY] Base channel multiplier for discriminator.')
+        add_bool_arg(g, 'use_sn_D', True, 'Apply Spectral Normalization to all Conv/Linear in D.')
+        add_bool_arg(g, 'predict_plane', True, 'Add plane prediction output in D (auxiliary head).')
+        g.add_argument('--loss_auxiliary_weight_start', type=float, default=0.0, help='Start weight for D plane-prediction CE loss.')
+        g.add_argument('--loss_auxiliary_weight_end', type=float, default=0.2, help='End weight for D plane-prediction CE loss.')
+        g.add_argument('--loss_auxiliary_inc_till', type=float, default=0.1, help='Epoch when aux loss reaches full weight (linear ramp).')
+        # g.add_argument('--loss_auxiliary_smooth', type=float, default=0.1, help='(optional) label smoothing for plane CE.')
+
+        # ──────────────────────────────
+        # Diffusion Schedule (noise)
+        # ──────────────────────────────
+        g = p.add_argument_group('Diffusion Schedule')
+        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
+        g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Diffusion noise schedule.')
+        g.add_argument('--beta_min', type=float, default=0.1, help='Diffusion β_min (VP/geometric).')
+        g.add_argument('--beta_max', type=float, default=20.0, help='Diffusion β_max (VP/geometric).')
+
+        # ──────────────────────────────
+        # Optimization & Training Loop
+        # ──────────────────────────────
+        g = p.add_argument_group('Optimization & Loop')
+        g.add_argument('--loss_function', type=str, default='sn', choices=['sn', 'ns', 'hinge'],help='GAN loss: non-saturating (sn/ns) or hinge.')
+        g.add_argument('--lr_g', type=float, default=3e-4, help='Generator learning rate.')
+        g.add_argument('--lr_d', type=float, default=4e-5, help='Discriminator learning rate (TTUR).')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
+        g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
+        g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
+        g.add_argument('--num_epoch', type=int, default=1200, help='Max training epochs.')
+        g.add_argument('--batch_size', type=int, default=16, help='Nominal batch size (slice loader may override).')
+        g.add_argument('--generated_images', type=int, default=2, help='# volumes generated per training iteration.')
+        g.add_argument('--d_steps', type=int, default=3, help='Discriminator updates per iteration.')
 
         # ──────────────────────────────
-        # Regularization, stability & augmentation
+        # Regularization & Stability
         # ──────────────────────────────
-        g = p.add_argument_group('Stability & Augment')
-        g.add_argument('--r1_gamma', type=float, default=16, help='R1 penalty strength on real images (zero-centered grad penalty).')
-        g.add_argument('--lazy_reg', type=int, default=10, help='Apply R1 every N D steps (lazy regularization).')
-        g.add_argument('--g_clip', type=float, default=1.0, help='Global grad-norm clip for G (0 or <0 to disable).')
-        add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (e.g., flips/transpose) applied symmetrically to real/fake in D.')
+        g = p.add_argument_group('Regularization & Stability')
+        g.add_argument('--r1_gamma', type=float, default=16, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
+        g.add_argument('--lazy_reg', type=int, default=8, help='Lazy regularization period for R1.')
+        g.add_argument('--g_clip', type=float, default=1.0, help='Gradient norm clip for G (0 or <0 to disable).')
         g.add_argument('--logit_clamp', type=float, default=5, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
-        # 3D slicing & time conditioning
+        # Augmentation: Low-pass Curriculum (+ DiffAug)
         # ──────────────────────────────
-        g = p.add_argument_group('Slicing / Time')
-        g.add_argument('--num_slices_per_direction', type=int, default=16, help='#slices drawn along each axis per volume.')
-        g.add_argument('--slice_sampling_strategy', type=str, default='stratified',
-                    choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
-        g.add_argument('--t_subsample', type=int, default=1, help='Stride for t during the D-fake/D-real sweeps (1 means all t).')
-        g.add_argument('--d_steps', type=int, default=1, help='#D updates per iteration.')
-        g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
-        g.add_argument('--g_unroll_k', type=int, default=0, help='Unrolled G steps inside D update (0=disabled). the timesteps to keep in gradient.')
+        g = p.add_argument_group('Augmentation')
+        add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (flips/transpose) applied symmetrically in D.')
+        add_bool_arg(g, 'low_pass', True, 'Enable light Gaussian low-pass on REAL images only.')
+        g.add_argument('--low_pass_ch1', type=int, default=2, help='Epoch checkpoint 1 (end of level-2 blur).')
+        g.add_argument('--low_pass_ch2', type=int, default=4, help='Epoch checkpoint 2 (end of level-1 blur).')
+        g.add_argument('--low_pass_sigma_lvl2', type=float, default=0.6, help='Sigma for level-2 (earliest stage) blur; keep mild (<=1.0).')
+        g.add_argument('--low_pass_sigma_lvl1', type=float, default=0.6, help='Sigma for level-1 (middle stage) blur; very light (<=0.6).')
+        g.add_argument('--low_pass_p_clean_pre', type=float, default=0.5, help='P(keep REAL image clean) before ch1.')
+        g.add_argument('--low_pass_p_clean_mid', type=float, default=0.75, help='P(keep REAL image clean) between ch1 and ch2.')
 
         # ──────────────────────────────
-        # Evaluation / checkpoints
+        # Evaluation & Checkpoints
         # ──────────────────────────────
         g = p.add_argument_group('Evaluation & Checkpoints')
-        g.add_argument('--eval_n_vols', type=int, default=2, help='#volumes to generate for eval metrics/plots.')
-        g.add_argument('--save_ckpt_every', type=int, default=100, help='Checkpoint saving interval (epochs).')
+        g.add_argument('--eval_n_vols', type=int, default=2, help='Volumes to generate for eval/plots.')
+        g.add_argument('--save_ckpt_every', type=int, default=100, help='Checkpoint save interval (epochs).')
 
         # ──────────────────────────────
-        # Two-phase thresholding (optional)
+        # Optional Postprocess
         # ──────────────────────────────
-        g = p.add_argument_group('Optional: Two-phase thresholding')
-        g.add_argument('--two_phase_threshold', type=float, default=None, help='If set, apply postprocess 2-phase threshold at this value for logging (does not affect training).')
-
-        # ──────────────────────────────
-        # Generator / denoiser architecture (advanced)
-        # ──────────────────────────────
-        g = p.add_argument_group('Architecture (advanced)')
-        g.add_argument('--num_channels_dae', type=int, default=64, help='Initial channels in denoising backbone.')
-        g.add_argument('--n_mlp', type=int, default=3, help='MLP layers for z conditioning.')
-        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='Per-stage channel multipliers.')
-        g.add_argument('--num_res_blocks', type=int, default=2, help='ResNet blocks per resolution stage.')
-        g.add_argument('--attn_resolutions', nargs='+', type=int, default=[], help='Resolutions (in px) with self-attention.')
-        g.add_argument('--dropout', type=float, default=0.1, help='Dropout rate in ResNet blocks.')
-        add_bool_arg(g, 'resamp_with_conv', True, 'Use conv-based up/downsampling (instead of nearest/bilinear).')
-        add_bool_arg(g, 'conditional', True, 'Enable noise/time conditioning.')
-        add_bool_arg(g, 'fir', False, 'Use FIR up/downsampling kernels.')
-        g.add_argument('--fir_kernel', nargs='+', type=int, default=[1, 3, 3, 1], help='FIR kernel coefficients, if --fir.')
-        add_bool_arg(g, 'skip_rescale', True, 'Skip-rescale trick for residual blocks.')
-        g.add_argument('--resblock_type', type=str, default='biggan', choices=['biggan', 'ddpm'], help='Residual block style.')
-        g.add_argument('--progressive', type=str, default='none', choices=['none', 'output_skip', 'residual'], help='Progressive output type.')
-        g.add_argument('--progressive_input', type=str, default='residual', choices=['none', 'input_skip', 'residual'], help='Progressive input type.')
-        g.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'], help='How to combine progressive paths.')
-        add_bool_arg(g, 'use_checkpoint', True, 'Use gradient checkpointing to save memory.')
-        g.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='Time embedding type.')
-        g.add_argument('--fourier_scale', type=float, default=16.0, help='Fourier embedding scale (if --embedding_type fourier).')
-        add_bool_arg(g, 'not_use_tanh', True, 'REMOVE final tanh in G (linear output); clamp only when saving.')
-        g.add_argument('--z_emb_dim', type=int, default=128, help='Dimensionality of z embedding for conditioning.')
-
-        # ──────────────────────────────
-        # Low pass params
-        # ──────────────────────────────
-        g = p.add_argument_group('Low pass params')
-        add_bool_arg(g, 'low_pass', False, 'Enable light Gaussian low-pass on REAL images only')
-        g.add_argument('--low_pass_ch1', type=int, default=12, help='Epoch checkpoint 1 (end of level-2 blur)')
-        g.add_argument('--low_pass_ch2', type=int, default=20, help='Epoch checkpoint 2 (end of level-1 blur)')
-        g.add_argument('--low_pass_sigma_lvl2', type=float, default=0.8, help='Sigma for level-2 (earliest stage) blur; keep it mild (<=1.0)')
-        g.add_argument('--low_pass_sigma_lvl1', type=float, default=0.4, help='Sigma for level-1 (middle stage) blur; very light (<=0.6)')
-        g.add_argument('--low_pass_p_clean_pre', type=float, default=0.10, help='Probability of keeping a REAL image clean before ch1')
-        g.add_argument('--low_pass_p_clean_mid', type=float, default=0.30, help='Probability of keeping a REAL image clean between ch1 and ch2')
+        g = p.add_argument_group('Optional Postprocess')
+        g.add_argument('--two_phase_threshold', type=float, default=None, help='If set, apply 2-phase threshold at this value for logging only.')
 
         return p
 

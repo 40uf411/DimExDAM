@@ -285,7 +285,7 @@ class NCSNpp(nn.Module):
     self.z_transform = nn.Sequential(*mapping_layers)
     
 
-  def forward(self, x, time_cond, z):
+  def forward(self, x, time_cond, z, tanh_temp=1.0):
     # timestep/noise_level embedding; only for continuous training
     zemb = self.z_transform(z)
     modules = self.all_modules
@@ -440,7 +440,7 @@ class NCSNpp(nn.Module):
       m_idx += 1
     assert m_idx == len(modules)
     if not self.not_use_tanh:
-        return torch.tanh(h)
+        return torch.tanh(tanh_temp*h)
     else:
         return h
 
