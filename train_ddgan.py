@@ -1355,7 +1355,7 @@ if __name__ == '__main__':
         g.add_argument('--crops_per_image', type=int, default=147, help='Random crops per source image per epoch (per axis).')
         # 3D→2D Slicing (what D sees)
         g = p.add_argument_group('3D→2D Slicing (Discriminator view)')
-        g.add_argument('--num_slices_per_direction', type=int, default=3, help='# slices drawn along each axis per volume.')
+        g.add_argument('--num_slices_per_direction', type=int, default=4, help='# slices drawn along each axis per volume.')
         g.add_argument('--slice_sampling_strategy', type=str, default='stratified', choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
         g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
 
@@ -1436,7 +1436,7 @@ if __name__ == '__main__':
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max training epochs.')
-        g.add_argument('--batch_size', type=int, default=16, help='Nominal batch size (slice loader may override).')
+        g.add_argument('--batch_size', type=int, default=24, help='Nominal batch size (slice loader may override).')
         g.add_argument('--generated_images', type=int, default=2, help='# volumes generated per training iteration.')
         g.add_argument('--d_steps', type=int, default=3, help='Discriminator updates per iteration.')
 
