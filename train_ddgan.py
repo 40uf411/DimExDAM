@@ -1377,6 +1377,7 @@ if __name__ == '__main__':
         g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 4, 8], help='G per-stage channel multipliers.')
         g.add_argument('--num_res_blocks', type=int, default=2, help='G ResNet blocks per resolution stage.')
         g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='G resolutions (px) with self-attention.')
+        g.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
         g.add_argument('--dropout', type=float, default=0.05, help='G dropout in ResNet blocks.')
         add_bool_arg(g, 'resamp_with_conv', True, 'G uses conv-based up/downsampling.')
         add_bool_arg(g, 'fir', False, 'G uses FIR up/downsampling kernels.')
