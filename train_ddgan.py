@@ -1095,8 +1095,9 @@ def train(args):
                         x_t, x_tp1 = q_sample_pairs(coeff, real_imgs, t_real)
                         x_t.requires_grad_(True)
                         def fwd(curr_mb, prev_mb, labs_mb, t_mb):
-                            return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
+                            return netD(curr_mb, t_mb, labs_mb, prev_mb) if args.predict_plane else netD(curr_mb, t_mb, labs_mb, prev_mb)
                         logits, plane_preds = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
+                        logits = logits.view(-1)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
                         if args.loss_function == "sn":
@@ -1146,6 +1147,7 @@ def train(args):
                         def fwd(curr_mb, prev_mb, labs_mb, t_mb):
                             return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
                         logits, plane_preds = _microbatch_loop(fake_curr.detach(), fake_prev.detach(), labs, t_full, mb_slices, fwd)
+                        logits = logits.view(-1)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
                         if args.loss_function == "sn":
@@ -1208,6 +1210,7 @@ def train(args):
                     def fwd(curr_mb, prev_mb, labs_mb, t_mb):
                         return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
                     logits, _ = _microbatch_loop(fake_curr, fake_prev.detach(), labs, t_full, mb_slices, fwd)
+                    logits = logits.view(-1)
                     if logit_clamp is not None:
                         logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
                     if args.loss_function == "sn":
