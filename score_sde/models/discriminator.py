@@ -206,7 +206,6 @@ class Discriminator_small(nn.Module):
         out = self.final_conv(out)
         out = self.act(out)
         out = out.view(out.shape[0], out.shape[1], -1).sum(2)
-        out = self.end_linear(out)
         return self.end_linear(out), self.end_linear_predict(out) if self.predict_plane else self.end_linear(out), torch.tensor(0)
 
 
@@ -296,7 +295,6 @@ class Discriminator_medium(nn.Module):
         out = self.final_conv(out)
         out = self.act(out)
         out = out.view(out.shape[0], out.shape[1], -1).sum(2)
-        out = self.end_linear(out)
         return self.end_linear(out), self.end_linear_predict(out) if self.predict_plane else self.end_linear(out), torch.tensor(0)
 
 
