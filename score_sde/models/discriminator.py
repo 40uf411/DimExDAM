@@ -136,9 +136,9 @@ class Discriminator_small(nn.Module):
             )
             t_emb_dim = t_emb_dim * 2
             self.embed_fusion = nn.Sequential(
-                dense(t_emb_dim, t_emb_dim * 2),
+                dense(t_emb_dim, t_emb_dim),
                 self.act,
-                dense(t_emb_dim, t_emb_dim * 2),
+                dense(t_emb_dim, t_emb_dim),
             )
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
@@ -209,6 +209,7 @@ class Discriminator_small(nn.Module):
         out = self.end_linear(out)
         return self.end_linear(out), self.end_linear_predict(out) if self.predict_plane else self.end_linear(out), torch.tensor(0)
 
+
 class Discriminator_medium(nn.Module):
     """A time-dependent discriminator for medium images."""
 
@@ -233,9 +234,9 @@ class Discriminator_medium(nn.Module):
             )
             t_emb_dim = t_emb_dim * 2
             self.embed_fusion = nn.Sequential(
-                dense(t_emb_dim, t_emb_dim * 2),
+                dense(t_emb_dim, t_emb_dim),
                 self.act,
-                dense(t_emb_dim, t_emb_dim * 2),
+                dense(t_emb_dim, t_emb_dim),
             )
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
@@ -298,6 +299,7 @@ class Discriminator_medium(nn.Module):
         out = self.end_linear(out)
         return self.end_linear(out), self.end_linear_predict(out) if self.predict_plane else self.end_linear(out), torch.tensor(0)
 
+
 class Discriminator_large(nn.Module):
     """A time-dependent discriminator for large images (CelebA, LSUN)."""
 
@@ -323,9 +325,9 @@ class Discriminator_large(nn.Module):
             )
             t_emb_dim = t_emb_dim * 2
             self.embed_fusion = nn.Sequential(
-                dense(t_emb_dim, t_emb_dim * 2),
+                dense(t_emb_dim, t_emb_dim),
                 self.act,
-                dense(t_emb_dim, t_emb_dim * 2),
+                dense(t_emb_dim, t_emb_dim),
             )
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
         self.conv1 = DownConvBlock(ngf * 2, ngf * 4, t_emb_dim=t_emb_dim, downsample=True, act=act)
