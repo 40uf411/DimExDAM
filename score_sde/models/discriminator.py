@@ -126,7 +126,7 @@ class Discriminator_small(nn.Module):
             output_dim=t_emb_dim,
             act=act,
         )
-        if not predict_plane:
+        if predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,
@@ -216,7 +216,7 @@ class Discriminator_medium(nn.Module):
             output_dim=t_emb_dim,
             act=act,
         )
-        if not predict_plane:
+        if predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,
@@ -307,7 +307,7 @@ class Discriminator_large(nn.Module):
             output_dim=t_emb_dim,
             act=act,
         )
-        if not self.predict_plane:
+        if self.predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,

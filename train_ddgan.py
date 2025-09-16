@@ -1406,7 +1406,7 @@ if __name__ == '__main__':
         g = p.add_argument_group('Discriminator Controls & Aux')
         g.add_argument('--ngf', type=int, default=64, help='[D ONLY] Base channel multiplier for discriminator.')
         add_bool_arg(g, 'use_sn_D', True, 'Apply Spectral Normalization to all Conv/Linear in D.')
-        add_bool_arg(g, 'predict_plane', True, 'Add plane prediction output in D (auxiliary head).')
+        add_bool_arg(g, 'predict_plane', False, 'Add plane prediction output in D (auxiliary head).')
         g.add_argument('--loss_auxiliary_weight_start', type=float, default=0.0, help='Start weight for D plane-prediction CE loss.')
         g.add_argument('--loss_auxiliary_weight_end', type=float, default=0.2, help='End weight for D plane-prediction CE loss.')
         g.add_argument('--loss_auxiliary_inc_till', type=float, default=0.1, help='Epoch when aux loss reaches full weight (linear ramp).')
