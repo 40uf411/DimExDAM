@@ -120,12 +120,6 @@ class Discriminator_small(nn.Module):
         self.use_checkpoint = use_checkpoint
         self.act = act
         self.predict_plane = predict_plane
-        self.t_embed = TimestepEmbedding(
-            embedding_dim=t_emb_dim,
-            hidden_dim=t_emb_dim,
-            output_dim=t_emb_dim,
-            act=act,
-        )
         if not self.predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
@@ -140,7 +134,12 @@ class Discriminator_small(nn.Module):
                 self.act,
                 dense(t_emb_dim, t_emb_dim * 2),
             )
-
+        self.t_embed = TimestepEmbedding(
+            embedding_dim=t_emb_dim,
+            hidden_dim=t_emb_dim,
+            output_dim=t_emb_dim,
+            act=act,
+        )
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
         self.conv1 = DownConvBlock(ngf * 2, ngf * 2, t_emb_dim=t_emb_dim, act=act)
@@ -210,7 +209,6 @@ class Discriminator_small(nn.Module):
         out = self.end_linear(out)
         return self.end_linear(out), self.end_linear_predict(out) if self.predict_plane else self.end_linear(out), torch.tensor(0)
 
-
 class Discriminator_medium(nn.Module):
     """A time-dependent discriminator for medium images."""
 
@@ -220,12 +218,6 @@ class Discriminator_medium(nn.Module):
         self.use_checkpoint = use_checkpoint
         self.act = act
         self.predict_plane = predict_plane
-        self.t_embed = TimestepEmbedding(
-            embedding_dim=t_emb_dim,
-            hidden_dim=t_emb_dim,
-            output_dim=t_emb_dim,
-            act=act,
-        )
         if not self.predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
@@ -240,7 +232,12 @@ class Discriminator_medium(nn.Module):
                 self.act,
                 dense(t_emb_dim, t_emb_dim * 2),
             )
-
+        self.t_embed = TimestepEmbedding(
+            embedding_dim=t_emb_dim,
+            hidden_dim=t_emb_dim,
+            output_dim=t_emb_dim,
+            act=act,
+        )
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
         self.conv1 = DownConvBlock(ngf * 2, ngf * 2, t_emb_dim=t_emb_dim, act=act)
@@ -311,12 +308,6 @@ class Discriminator_large(nn.Module):
         self.use_checkpoint = use_checkpoint
         self.act = act
         self.predict_plane = predict_plane
-        self.t_embed = TimestepEmbedding(
-            embedding_dim=t_emb_dim,
-            hidden_dim=t_emb_dim,
-            output_dim=t_emb_dim,
-            act=act,
-        )
         if not self.predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
@@ -331,7 +322,12 @@ class Discriminator_large(nn.Module):
                 self.act,
                 dense(t_emb_dim, t_emb_dim * 2),
             )
-
+        self.t_embed = TimestepEmbedding(
+            embedding_dim=t_emb_dim,
+            hidden_dim=t_emb_dim,
+            output_dim=t_emb_dim,
+            act=act,
+        )
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
         self.conv1 = DownConvBlock(ngf * 2, ngf * 4, t_emb_dim=t_emb_dim, downsample=True, act=act)
         self.conv2 = DownConvBlock(ngf * 4, ngf * 8, t_emb_dim=t_emb_dim, downsample=True, act=act)
