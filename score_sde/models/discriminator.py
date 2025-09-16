@@ -120,8 +120,13 @@ class Discriminator_small(nn.Module):
         self.use_checkpoint = use_checkpoint
         self.act = act
         self.predict_plane = predict_plane
+        self.t_embed = TimestepEmbedding(
+            embedding_dim=t_emb_dim,
+            hidden_dim=t_emb_dim,
+            output_dim=t_emb_dim,
+            act=act,
+        )
         if not self.predict_plane:
-            t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,
                 embedding_dim=t_emb_dim,
@@ -129,17 +134,12 @@ class Discriminator_small(nn.Module):
                 output_dim=t_emb_dim,
                 act=act,
             )
+            t_emb_dim = t_emb_dim * 2
             self.embed_fusion = nn.Sequential(
                 dense(t_emb_dim, t_emb_dim * 2),
                 self.act,
                 dense(t_emb_dim, t_emb_dim * 2),
             )
-        self.t_embed = TimestepEmbedding(
-            embedding_dim=t_emb_dim,
-            hidden_dim=t_emb_dim,
-            output_dim=t_emb_dim,
-            act=act,
-        )
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
         self.conv1 = DownConvBlock(ngf * 2, ngf * 2, t_emb_dim=t_emb_dim, act=act)
@@ -217,9 +217,13 @@ class Discriminator_medium(nn.Module):
         # Gaussian random feature embedding layer for time
         self.use_checkpoint = use_checkpoint
         self.act = act
-        self.predict_plane = predict_plane
+        self.t_embed = TimestepEmbedding(
+            embedding_dim=t_emb_dim,
+            hidden_dim=t_emb_dim,
+            output_dim=t_emb_dim,
+            act=act,
+        )
         if not self.predict_plane:
-            t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,
                 embedding_dim=t_emb_dim,
@@ -227,17 +231,12 @@ class Discriminator_medium(nn.Module):
                 output_dim=t_emb_dim,
                 act=act,
             )
+            t_emb_dim = t_emb_dim * 2
             self.embed_fusion = nn.Sequential(
                 dense(t_emb_dim, t_emb_dim * 2),
                 self.act,
                 dense(t_emb_dim, t_emb_dim * 2),
             )
-        self.t_embed = TimestepEmbedding(
-            embedding_dim=t_emb_dim,
-            hidden_dim=t_emb_dim,
-            output_dim=t_emb_dim,
-            act=act,
-        )
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
         self.conv1 = DownConvBlock(ngf * 2, ngf * 2, t_emb_dim=t_emb_dim, act=act)
@@ -308,8 +307,13 @@ class Discriminator_large(nn.Module):
         self.use_checkpoint = use_checkpoint
         self.act = act
         self.predict_plane = predict_plane
+        self.t_embed = TimestepEmbedding(
+            embedding_dim=t_emb_dim,
+            hidden_dim=t_emb_dim,
+            output_dim=t_emb_dim,
+            act=act,
+        )
         if not self.predict_plane:
-            t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,
                 embedding_dim=t_emb_dim,
@@ -317,17 +321,12 @@ class Discriminator_large(nn.Module):
                 output_dim=t_emb_dim,
                 act=act,
             )
+            t_emb_dim = t_emb_dim * 2
             self.embed_fusion = nn.Sequential(
                 dense(t_emb_dim, t_emb_dim * 2),
                 self.act,
                 dense(t_emb_dim, t_emb_dim * 2),
             )
-        self.t_embed = TimestepEmbedding(
-            embedding_dim=t_emb_dim,
-            hidden_dim=t_emb_dim,
-            output_dim=t_emb_dim,
-            act=act,
-        )
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
         self.conv1 = DownConvBlock(ngf * 2, ngf * 4, t_emb_dim=t_emb_dim, downsample=True, act=act)
         self.conv2 = DownConvBlock(ngf * 4, ngf * 8, t_emb_dim=t_emb_dim, downsample=True, act=act)
