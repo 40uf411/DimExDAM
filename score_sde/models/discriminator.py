@@ -114,7 +114,7 @@ class DownConvBlock(nn.Module):
 class Discriminator_small(nn.Module):
     """A time-dependent discriminator for small images (CIFAR10, StackMNIST)."""
 
-    def __init__(self, nc=3, ngf=64, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True, use_checkpoint=True, predict_plane=False):
+    def __init__(self, nc=1, ngf=64, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True, use_checkpoint=True, predict_plane=False):
         super().__init__()
         # Gaussian random feature embedding layer for time
         self.use_checkpoint = use_checkpoint
@@ -204,7 +204,7 @@ class Discriminator_small(nn.Module):
 class Discriminator_medium(nn.Module):
     """A time-dependent discriminator for medium images."""
 
-    def __init__(self, nc=3, ngf=64, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True, use_checkpoint=True, predict_plane=False):
+    def __init__(self, nc=1, ngf=64, t_emb_dim=128, act=nn.LeakyReLU(0.2), use_sn_D=True, use_checkpoint=True, predict_plane=False):
         super().__init__()
         # Gaussian random feature embedding layer for time
         self.use_checkpoint = use_checkpoint
