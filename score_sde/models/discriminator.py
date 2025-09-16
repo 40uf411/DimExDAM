@@ -126,7 +126,7 @@ class Discriminator_small(nn.Module):
             output_dim=t_emb_dim,
             act=act,
         )
-        if predict_plane:
+        if not self.predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,
@@ -135,11 +135,11 @@ class Discriminator_small(nn.Module):
                 output_dim=t_emb_dim,
                 act=act,
             )
-        self.embed_fusion = nn.Sequential(
-            dense(t_emb_dim * 2, t_emb_dim * 2),
-            self.act,
-            dense(t_emb_dim * 2, t_emb_dim * 2),
-        )
+            self.embed_fusion = nn.Sequential(
+                dense(t_emb_dim, t_emb_dim * 2),
+                self.act,
+                dense(t_emb_dim, t_emb_dim * 2),
+            )
 
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
@@ -174,7 +174,7 @@ class Discriminator_small(nn.Module):
     def forward(self, x, t, p, x_t):
         t_embed = self.act(self.t_embed(t))
         
-        if self.predict_plane:
+        if not self.predict_plane:
             p_embed = self.act(self.p_embed(p))
             all_embedded = self.embed_fusion(torch.cat((t_embed, p_embed), dim=-1))
         else:
@@ -189,6 +189,16 @@ class Discriminator_small(nn.Module):
 
         batch, channel, height, width = out.shape
         group = min(batch, self.stddev_group)
+        
+        print(f"all_embedded.size(): {all_embedded.size()}")
+        print(f"x.size(): {x.size()}")
+        print(f"out.size(): {out.size()}")
+        print(f"group: {group}")
+        print(f"stddev_feat: {self.stddev_feat}")
+        print(f"channel: {channel}")
+        print(f"height: {height}")
+        print(f"width: {width}")
+
         stddev = out.view(group, -1, self.stddev_feat, channel // self.stddev_feat, height, width)
         stddev = torch.sqrt(stddev.var(0, unbiased=False) + 1e-8)
         stddev = stddev.mean([2, 3, 4], keepdims=True).squeeze(2)  # type: ignore
@@ -216,7 +226,7 @@ class Discriminator_medium(nn.Module):
             output_dim=t_emb_dim,
             act=act,
         )
-        if predict_plane:
+        if not self.predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,
@@ -225,11 +235,11 @@ class Discriminator_medium(nn.Module):
                 output_dim=t_emb_dim,
                 act=act,
             )
-        self.embed_fusion = nn.Sequential(
-            dense(t_emb_dim * 2, t_emb_dim * 2),
-            self.act,
-            dense(t_emb_dim * 2, t_emb_dim * 2),
-        )
+            self.embed_fusion = nn.Sequential(
+                dense(t_emb_dim, t_emb_dim * 2),
+                self.act,
+                dense(t_emb_dim, t_emb_dim * 2),
+            )
 
         # Encoding layers where the resolution decreases
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
@@ -307,7 +317,7 @@ class Discriminator_large(nn.Module):
             output_dim=t_emb_dim,
             act=act,
         )
-        if self.predict_plane:
+        if not self.predict_plane:
             t_emb_dim = t_emb_dim * 2
             self.p_embed = PlaneEmbedding(
                 num_planes=3,
@@ -316,11 +326,11 @@ class Discriminator_large(nn.Module):
                 output_dim=t_emb_dim,
                 act=act,
             )
-        self.embed_fusion = nn.Sequential(
-            dense(t_emb_dim * 2, t_emb_dim * 2),
-            self.act,
-            dense(t_emb_dim * 2, t_emb_dim * 2),
-        )
+            self.embed_fusion = nn.Sequential(
+                dense(t_emb_dim, t_emb_dim * 2),
+                self.act,
+                dense(t_emb_dim, t_emb_dim * 2),
+            )
 
         self.start_conv = conv2d(nc*2, ngf * 2, 1, padding=0)
         self.conv1 = DownConvBlock(ngf * 2, ngf * 4, t_emb_dim=t_emb_dim, downsample=True, act=act)
