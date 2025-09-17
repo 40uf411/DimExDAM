@@ -1171,7 +1171,7 @@ def train(args):
                 if (lazy_reg is None) or (global_step % lazy_reg == 0):
                     x_t_reg = x_t_for_r1.to(torch.float32).requires_grad_(True)
                     x_tp1_reg = x_tp1_for_r1.to(torch.float32)
-                    D_real_reg = netD(x_t_reg, t_for_r1, labs_for_r1, x_tp1_reg).sum()
+                    D_real_reg = netD(x_t_reg, t_for_r1, labs_for_r1, x_tp1_reg)[0].sum()
                     grad = torch.autograd.grad(D_real_reg, x_t_reg, create_graph=True)[0]
                     d_reg = (grad.view(grad.size(0), -1).norm(2, dim=1) ** 2).mean() * (float(getattr(args, 'r1_gamma', 0.5)) / 2)
 
