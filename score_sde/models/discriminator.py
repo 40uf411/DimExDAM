@@ -206,7 +206,7 @@ class Discriminator_small(nn.Module):
         out = self.final_conv(out)
         out = self.act(out)
         out = out.view(out.shape[0], out.shape[1], -1).sum(2)
-        return (self.end_linear(out), self.end_linear_predict(out)) if self.predict_plane else (self.end_linear(out), torch.tensor(0.0))
+        return (self.end_linear(out), self.end_linear_predict(out)) if self.predict_plane else (self.end_linear(out), out.new_zeros(out.size(0), 3))
 
 
 class Discriminator_medium(nn.Module):
@@ -295,7 +295,7 @@ class Discriminator_medium(nn.Module):
         out = self.final_conv(out)
         out = self.act(out)
         out = out.view(out.shape[0], out.shape[1], -1).sum(2)
-        return (self.end_linear(out), self.end_linear_predict(out)) if self.predict_plane else (self.end_linear(out), torch.tensor(0.0))
+        return (self.end_linear(out), self.end_linear_predict(out)) if self.predict_plane else (self.end_linear(out), out.new_zeros(out.size(0), 3))
 
 
 class Discriminator_large(nn.Module):
@@ -387,7 +387,8 @@ class Discriminator_large(nn.Module):
         out = self.final_conv(out)
         out = self.act(out)
         out = out.view(out.shape[0], out.shape[1], -1).sum(2)
-        return (self.end_linear(out), self.end_linear_predict(out)) if self.predict_plane else (self.end_linear(out), torch.tensor(0.0))
+        return (self.end_linear(out), self.end_linear_predict(out)) if self.predict_plane else (self.end_linear(out), out.new_zeros(out.size(0), 3))
+
 
 if __name__ == "__main__":
     import time
