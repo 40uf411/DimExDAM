@@ -188,15 +188,6 @@ class Discriminator_small(nn.Module):
 
         batch, channel, height, width = out.shape
         group = min(batch, self.stddev_group)
-        
-        print(f"all_embedded.size(): {all_embedded.size()}")
-        print(f"x.size(): {x.size()}")
-        print(f"out.size(): {out.size()}")
-        print(f"group: {group}")
-        print(f"stddev_feat: {self.stddev_feat}")
-        print(f"channel: {channel}")
-        print(f"height: {height}")
-        print(f"width: {width}")
 
         stddev = out.view(group, -1, self.stddev_feat, channel // self.stddev_feat, height, width)
         stddev = torch.sqrt(stddev.var(0, unbiased=False) + 1e-8)
@@ -360,7 +351,6 @@ class Discriminator_large(nn.Module):
 
 
     def forward(self, x, t, p, x_t):
-        # print(x.shape, t.shape, p.shape, x_t.shape)
         t_embed = self.act(self.t_embed(t))
         if not self.predict_plane:
             p_embed = self.act(self.p_embed(p))

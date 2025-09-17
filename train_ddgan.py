@@ -1145,7 +1145,7 @@ def train(args):
                         fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]; labs_encoded = labs_encoded[perm]
                         t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
                         def fwd(curr_mb, prev_mb, labs_mb, t_mb):
-                            return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
+                            return netD(curr_mb, t_mb, labs_mb, prev_mb)
                         logits, plane_preds = _microbatch_loop(fake_curr.detach(), fake_prev.detach(), labs, t_full, mb_slices, fwd)
                         logits = logits.view(-1)
                         if logit_clamp is not None:
@@ -1208,7 +1208,7 @@ def train(args):
                     fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]; labs_encoded = labs_encoded[perm]
                     t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
                     def fwd(curr_mb, prev_mb, labs_mb, t_mb):
-                        return netD(curr_mb, t_mb, labs_mb, prev_mb).view(-1)
+                        return netD(curr_mb, t_mb, labs_mb, prev_mb)
                     logits, _ = _microbatch_loop(fake_curr, fake_prev.detach(), labs, t_full, mb_slices, fwd)
                     logits = logits.view(-1)
                     if logit_clamp is not None:
