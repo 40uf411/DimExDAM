@@ -304,6 +304,32 @@ def log_comet_gradients(experiment, models: dict, step: int):
             for layer_name, norm in list(layer.items())[:16]:
                 experiment.log_metric(f"{name}/{layer_name}_grad_mean_step", norm, step=step)
 
+
+def log_comet_hist_gradients(experiment, models: dict, step: int):
+    for model_name, model in models.values():
+        for name, layer in zip(model._modules, model.children()):
+            if "activ" in name or "pool" in name or "norm" in name or not hasattr(layer, "weight") or layer.weight.grad is None:
+                continue
+            wname = "%s:%s/%s.%s" % (model_name, "gradient", name, "weight")
+            bname = "%s:%s/%s.%s" % (model_name, "gradient", name, "bias")
+            experiment.log_histogram_3d(to_numpy(layer.weight.grad), name=wname, step=step)
+            experiment.log_histogram_3d(to_numpy(layer.bias.grad), name=bname, step=step)
+
+
+def log_comet_hist_weights(experiment, models: dict, step: int):
+    for model_name, model in models.values():
+        for name, layer in zip(model._modules, model.children()):
+            if "activ" in name or "pool" in name or "norm" in name or not hasattr(layer, "weight") or layer.weight.grad is None:
+                continue
+            wname = "%s.%s.%s" % (model_name, name, "weight")
+            bname = "%s.%s.%s" % (model_name, name, "bias")
+            experiment.log_histogram_3d(to_numpy(layer.weight), name=wname, step=step)
+            experiment.log_histogram_3d(to_numpy(layer.bias), name=bname, step=step)
+
+
+def to_numpy(x):
+    return x.detach().numpy()
+
 # --- tiny helper: tensor (C,H,W) or grid in [-1,1] -> numpy in [0,1] ---
 def _to_display_np(t: torch.Tensor) -> np.ndarray:
     # t: (C,H,W) in [-1,1]
@@ -1100,7 +1126,7 @@ def train(args):
                         logits = logits.view(-1)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
-                        if args.loss_function == "sn":
+                        if args.loss_function == "ns":
                             d_loss_real = F.softplus(-logits).mean()
                         elif args.loss_function == "hinge":
                             d_loss_real = F.relu(1.0 - logits).mean()
@@ -1150,7 +1176,7 @@ def train(args):
                         logits = logits.view(-1)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
-                        if args.loss_function == "sn":
+                        if args.loss_function == "ns":
                             d_loss_fake = F.softplus(logits).mean()
                         elif args.loss_function == "hinge":
                             d_loss_fake = F.relu(1.0 + logits).mean()
@@ -1213,7 +1239,7 @@ def train(args):
                     logits = logits.view(-1)
                     if logit_clamp is not None:
                         logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
-                    if args.loss_function == "sn":
+                    if args.loss_function == "ns":
                         g_loss = F.softplus(-logits).mean()
                     elif args.loss_function == "hinge":
                         g_loss = -logits.mean()
@@ -1228,7 +1254,8 @@ def train(args):
                 g_total = g_loss_accum / max(1, len(steps_list))
             scalerG.scale(g_total).backward()
             scalerG.unscale_(optG)
-            torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=float(getattr(args, 'g_clip', 1.0)))
+            if args.g_grad_accum > 1:
+                torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=g_clip)
             scalerG.step(optG); scalerG.update();
             if use_ema: ema_update()
 
@@ -1247,7 +1274,9 @@ def train(args):
                 'loss/G_total': float(g_total.item()),
             }
             log_comet_metrics(experiment, metrics, global_step)
-            log_comet_gradients(experiment, {"netG": netG, "netD": netD}, global_step)
+            # log_comet_gradients(experiment, {"netG": netG, "netD": netD}, global_step)
+            log_comet_hist_weights(experiment, {"netG": netG, "netD": netD}, global_step)
+            log_comet_hist_gradients(experiment, {"netG": netG, "netD": netD}, global_step)
             if getattr(args, 'verbose', True) and isinstance(inner, tqdm):
                 inner.set_postfix({k.split('/')[-1]: f"{v:.3f}" for k, v in metrics.items()})
 
@@ -1333,7 +1362,7 @@ if __name__ == '__main__':
         # Run / Logging
         # ──────────────────────────────
         g = p.add_argument_group('Run / Logging')
-        g.add_argument('--exp', type=str, default='mp_illite_exp', help='Experiment name; used in comet logging/checkpoints.')
+        g.add_argument('--exp', type=str, default='bin_boom_exp', help='Experiment name; used in comet logging/checkpoints.')
         g.add_argument('--seed', type=int, default=1024, help='Random seed.')
         add_bool_arg(g, 'deterministic', False, 'Enable deterministic/cuDNN-safe ops (slower).')
         add_bool_arg(g, 'resume', False, 'Resume from latest checkpoint in the experiment directory.')
@@ -1348,14 +1377,14 @@ if __name__ == '__main__':
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
-            'x': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center+0.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center+100.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center+200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center+300.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center-100.tiff',  '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center-200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_x_center-300.tiff'],
-            'y': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center+0.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center+100.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center+200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center+300.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center-100.tiff',  '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center-200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_y_center-300.tiff'],
-            'z': ['/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center+0.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center+100.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center+200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center+300.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center-100.tiff',  '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center-200.tiff', '/export/home/aaouf/workspace/images/lemmens_slices/slice_z_center-300.tiff'],
+            'x': glob('/export/home/aaouf/workspace/images/lemmens_slices/slice_x*'),
+            'y': glob('/export/home/aaouf/workspace/images/lemmens_slices/slice_y*'),
+            'z': glob('/export/home/aaouf/workspace/images/lemmens_slices/slice_z*'),
         }, help='Dict axis->list of TIFF paths.')
         g.add_argument('--crops_per_image', type=int, default=147, help='Random crops per source image per epoch (per axis).')
         # 3D→2D Slicing (what D sees)
         g = p.add_argument_group('3D→2D Slicing (Discriminator view)')
-        g.add_argument('--num_slices_per_direction', type=int, default=4, help='# slices drawn along each axis per volume.')
+        g.add_argument('--num_slices_per_direction', type=int, default=8, help='# slices drawn along each axis per volume.')
         g.add_argument('--slice_sampling_strategy', type=str, default='stratified', choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
         g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
 
@@ -1363,26 +1392,26 @@ if __name__ == '__main__':
         # Latent & Temporal Conditioning
         # ──────────────────────────────
         g = p.add_argument_group('Latent & Temporal Conditioning')
-        g.add_argument('--nz', type=int, default=100, help='Latent z dimensionality.')
+        g.add_argument('--nz', type=int, default=100, help='Latent z dimensionality for the diffusion process.')
         g.add_argument('--t_emb_dim', type=int, default=256, help='Time-embedding dimension (used in G and D blocks).')
         g.add_argument('--t_subsample', type=int, default=1, help='Stride over diffusion timesteps when sweeping D (1=all).')
-        g.add_argument('--g_unroll_k', type=int, default=0, help='Timesteps to keep in graph (0=disabled).')
+        g.add_argument('--g_unroll_k', type=int, default=2, help='Timesteps to keep in graph (0=disabled).')
         add_bool_arg(g, 'conditional', True, 'Generator enables noise/time conditioning.')
         g.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='Generator time embedding type.')
         g.add_argument('--fourier_scale', type=float, default=16.0, help='Generator fourier embedding scale (if fourier).')
-        g.add_argument('--z_emb_dim', type=int, default=128, help='Generator dimensionality of z embedding for conditioning.')
+        g.add_argument('--z_emb_dim', type=int, default=256, help='Generator dimensionality of z embedding for conditioning.')
 
         # ──────────────────────────────
         # Generator Architecture (only G)
         # ──────────────────────────────
         g = p.add_argument_group('Generator Architecture')
-        g.add_argument('--num_channels_dae', type=int, default=32, help='G: initial channels in denoising backbone.')
-        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 4, 8], help='G per-stage channel multipliers.')
-        g.add_argument('--num_res_blocks', type=int, default=2, help='G ResNet blocks per resolution stage.')
+        g.add_argument('--num_channels_dae', type=int, default=16, help='G: initial channels in denoising backbone.')
+        g.add_argument('--ch_mult', nargs='+', type=int, default=[2, 4, 8], help='G per-stage channel multipliers.')
+        g.add_argument('--num_res_blocks', type=int, default=3, help='G ResNet blocks per resolution stage.')
         g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='G resolutions (px) with self-attention.')
         g.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
-        g.add_argument('--dropout', type=float, default=0.05, help='G dropout in ResNet blocks.')
-        add_bool_arg(g, 'resamp_with_conv', True, 'G uses conv-based up/downsampling.')
+        g.add_argument('--dropout', type=float, default=0.0, help='G dropout in ResNet blocks.')
+        add_bool_arg(g, 'resamp_with_conv', False, 'G uses conv-based up/downsampling.')
         add_bool_arg(g, 'fir', False, 'G uses FIR up/downsampling kernels.')
         g.add_argument('--fir_kernel', nargs='+', type=int, default=[1, 3, 3, 1], help='FIR kernel coefficients (if --fir).')
         add_bool_arg(g, 'skip_rescale', True, 'G skip-rescale trick for residual blocks.')
@@ -1419,7 +1448,7 @@ if __name__ == '__main__':
         # Diffusion Schedule (noise)
         # ──────────────────────────────
         g = p.add_argument_group('Diffusion Schedule')
-        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
+        g.add_argument('--num_timesteps', type=int, default=12, help='Number of diffusion steps (T).')
         g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Diffusion noise schedule.')
         g.add_argument('--beta_min', type=float, default=0.1, help='Diffusion β_min (VP/geometric).')
         g.add_argument('--beta_max', type=float, default=20.0, help='Diffusion β_max (VP/geometric).')
@@ -1428,25 +1457,25 @@ if __name__ == '__main__':
         # Optimization & Training Loop
         # ──────────────────────────────
         g = p.add_argument_group('Optimization & Loop')
-        g.add_argument('--loss_function', type=str, default='sn', choices=['sn', 'ns', 'hinge'],help='GAN loss: non-saturating (sn/ns) or hinge.')
-        g.add_argument('--lr_g', type=float, default=3e-4, help='Generator learning rate.')
-        g.add_argument('--lr_d', type=float, default=4e-5, help='Discriminator learning rate (TTUR).')
+        g.add_argument('--loss_function', type=str, default='sn', choices=['ns', 'hinge'],help='GAN loss: non-saturating (ns) or hinge.')
+        g.add_argument('--lr_g', type=float, default=2.5e-4, help='Generator learning rate.')
+        g.add_argument('--lr_d', type=float, default=1e-5, help='Discriminator learning rate (TTUR).')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max training epochs.')
-        g.add_argument('--batch_size', type=int, default=24, help='Nominal batch size (slice loader may override).')
+        g.add_argument('--batch_size', type=int, default=64, help='Nominal batch size (slice loader may override).')
         g.add_argument('--generated_images', type=int, default=2, help='# volumes generated per training iteration.')
-        g.add_argument('--d_steps', type=int, default=3, help='Discriminator updates per iteration.')
+        g.add_argument('--d_steps', type=int, default=1, help='Discriminator updates per iteration.')
 
         # ──────────────────────────────
         # Regularization & Stability
         # ──────────────────────────────
         g = p.add_argument_group('Regularization & Stability')
         g.add_argument('--r1_gamma', type=float, default=16, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
-        g.add_argument('--lazy_reg', type=int, default=8, help='Lazy regularization period for R1.')
-        g.add_argument('--g_clip', type=float, default=1.0, help='Gradient norm clip for G (0 or <0 to disable).')
+        g.add_argument('--lazy_reg', type=int, default=10, help='Lazy regularization period for R1.')
+        g.add_argument('--g_clip', type=float, default=0.0, help='Gradient norm clip for G (0 or <0 to disable).')
         g.add_argument('--logit_clamp', type=float, default=5, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
@@ -1454,7 +1483,7 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Augmentation')
         add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (flips/transpose) applied symmetrically in D.')
-        add_bool_arg(g, 'low_pass', True, 'Enable light Gaussian low-pass on REAL images only.')
+        add_bool_arg(g, 'low_pass', False, 'Enable light Gaussian low-pass on REAL images only.')
         g.add_argument('--low_pass_ch1', type=int, default=2, help='Epoch checkpoint 1 (end of level-2 blur).')
         g.add_argument('--low_pass_ch2', type=int, default=4, help='Epoch checkpoint 2 (end of level-1 blur).')
         g.add_argument('--low_pass_sigma_lvl2', type=float, default=0.6, help='Sigma for level-2 (earliest stage) blur; keep mild (<=1.0).')
