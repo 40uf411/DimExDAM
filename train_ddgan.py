@@ -1364,7 +1364,7 @@ if __name__ == '__main__':
         # Run / Logging
         # ──────────────────────────────
         g = p.add_argument_group('Run / Logging')
-        g.add_argument('--exp', type=str, default='bin_boom_exp', help='Experiment name; used in comet logging/checkpoints.')
+        g.add_argument('--exp', type=str, default='mp_boom_exp', help='Experiment name; used in comet logging/checkpoints.')
         g.add_argument('--seed', type=int, default=1024, help='Random seed.')
         add_bool_arg(g, 'deterministic', False, 'Enable deterministic/cuDNN-safe ops (slower).')
         add_bool_arg(g, 'resume', False, 'Resume from latest checkpoint in the experiment directory.')
@@ -1383,7 +1383,7 @@ if __name__ == '__main__':
             'y': glob('/export/home/aaouf/workspace/images/lemmens_slices/slice_y*'),
             'z': glob('/export/home/aaouf/workspace/images/lemmens_slices/slice_z*'),
         }, help='Dict axis->list of TIFF paths.')
-        g.add_argument('--crops_per_image', type=int, default=147, help='Random crops per source image per epoch (per axis).')
+        g.add_argument('--crops_per_image', type=int, default=200, help='Random crops per source image per epoch (per axis).')
         # 3D→2D Slicing (what D sees)
         g = p.add_argument_group('3D→2D Slicing (Discriminator view)')
         g.add_argument('--num_slices_per_direction', type=int, default=8, help='# slices drawn along each axis per volume.')
@@ -1408,7 +1408,7 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Generator Architecture')
         g.add_argument('--num_channels_dae', type=int, default=16, help='G: initial channels in denoising backbone.')
-        g.add_argument('--ch_mult', nargs='+', type=int, default=[2, 4, 8], help='G per-stage channel multipliers.')
+        g.add_argument('--ch_mult', nargs='+', type=int, default=[2, 4, 4, 8], help='G per-stage channel multipliers.')
         g.add_argument('--num_res_blocks', type=int, default=3, help='G ResNet blocks per resolution stage.')
         g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='G resolutions (px) with self-attention.')
         g.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
@@ -1450,7 +1450,7 @@ if __name__ == '__main__':
         # Diffusion Schedule (noise)
         # ──────────────────────────────
         g = p.add_argument_group('Diffusion Schedule')
-        g.add_argument('--num_timesteps', type=int, default=12, help='Number of diffusion steps (T).')
+        g.add_argument('--num_timesteps', type=int, default=8, help='Number of diffusion steps (T).')
         g.add_argument('--schedule', type=str, default='cosine', choices=['vp', 'geometric', 'cosine'], help='Diffusion noise schedule.')
         g.add_argument('--beta_min', type=float, default=0.1, help='Diffusion β_min (VP/geometric).')
         g.add_argument('--beta_max', type=float, default=20.0, help='Diffusion β_max (VP/geometric).')
@@ -1460,14 +1460,14 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Optimization & Loop')
         g.add_argument('--loss_function', type=str, default='ns', choices=['ns', 'hinge'],help='GAN loss: non-saturating (ns) or hinge.')
-        g.add_argument('--lr_g', type=float, default=2.5e-4, help='Generator learning rate.')
+        g.add_argument('--lr_g', type=float, default=2e-4, help='Generator learning rate.')
         g.add_argument('--lr_d', type=float, default=1e-5, help='Discriminator learning rate (TTUR).')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max training epochs.')
-        g.add_argument('--batch_size', type=int, default=64, help='Nominal batch size (slice loader may override).')
+        g.add_argument('--batch_size', type=int, default=48, help='Nominal batch size (slice loader may override).')
         g.add_argument('--generated_images', type=int, default=2, help='# volumes generated per training iteration.')
         g.add_argument('--d_steps', type=int, default=1, help='Discriminator updates per iteration.')
 
@@ -1475,7 +1475,7 @@ if __name__ == '__main__':
         # Regularization & Stability
         # ──────────────────────────────
         g = p.add_argument_group('Regularization & Stability')
-        g.add_argument('--r1_gamma', type=float, default=16, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
+        g.add_argument('--r1_gamma', type=float, default=18, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
         g.add_argument('--lazy_reg', type=int, default=10, help='Lazy regularization period for R1.')
         g.add_argument('--g_grad_clip', type=float, default=0.0, help='Gradient norm clip for G (0 or <0 to disable).')
         g.add_argument('--logit_clamp', type=float, default=5, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
