@@ -307,6 +307,7 @@ def log_comet_gradients(experiment, models: dict, step: int):
 
 def log_comet_hist_gradients(experiment, models: dict, step: int):
     for model_name, model in models.items():
+        g_l2, _ = get_model_grad_stats(model)
         experiment.log_metric(f"{model_name}_grad_l2_step", g_l2, step=step)
         for name, layer in zip(model._modules, model.children()):
             if "activ" in name or "pool" in name or "norm" in name or not hasattr(layer, "weight") or layer.weight.grad is None:
