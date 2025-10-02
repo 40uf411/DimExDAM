@@ -306,7 +306,8 @@ def log_comet_gradients(experiment, models: dict, step: int):
 
 
 def log_comet_hist_gradients(experiment, models: dict, step: int):
-    for model_name, model in models.values():
+    for model_name, model in models.items():
+        experiment.log_metric(f"{model_name}_grad_l2_step", g_l2, step=step)
         for name, layer in zip(model._modules, model.children()):
             if "activ" in name or "pool" in name or "norm" in name or not hasattr(layer, "weight") or layer.weight.grad is None:
                 continue
@@ -317,7 +318,7 @@ def log_comet_hist_gradients(experiment, models: dict, step: int):
 
 
 def log_comet_hist_weights(experiment, models: dict, step: int):
-    for model_name, model in models.values():
+    for model_name, model in models.items():
         for name, layer in zip(model._modules, model.children()):
             if "activ" in name or "pool" in name or "norm" in name or not hasattr(layer, "weight") or layer.weight.grad is None:
                 continue
@@ -1062,7 +1063,7 @@ def train(args):
     amp_enabled = False #(device.type == 'cuda')
     r1_gamma = float(getattr(args, 'r1_gamma', 0.5))
     lazy_reg = getattr(args, 'lazy_reg', None)
-    g_clip = float(getattr(args, 'g_clip', 1.0))
+    g_grad_clip = float(getattr(args, 'g_grad_clip', 1.0))
     mb_slices = int(getattr(args, 'slices_microbatch', 2048))
 
     # Outer loop
@@ -1254,8 +1255,8 @@ def train(args):
                 g_total = g_loss_accum / max(1, len(steps_list))
             scalerG.scale(g_total).backward()
             scalerG.unscale_(optG)
-            if args.g_grad_accum > 1:
-                torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=g_clip)
+            if args.g_grad_clip > 1:
+                torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=g_grad_clip)
             scalerG.step(optG); scalerG.update();
             if use_ema: ema_update()
 
@@ -1457,7 +1458,7 @@ if __name__ == '__main__':
         # Optimization & Training Loop
         # ──────────────────────────────
         g = p.add_argument_group('Optimization & Loop')
-        g.add_argument('--loss_function', type=str, default='sn', choices=['ns', 'hinge'],help='GAN loss: non-saturating (ns) or hinge.')
+        g.add_argument('--loss_function', type=str, default='ns', choices=['ns', 'hinge'],help='GAN loss: non-saturating (ns) or hinge.')
         g.add_argument('--lr_g', type=float, default=2.5e-4, help='Generator learning rate.')
         g.add_argument('--lr_d', type=float, default=1e-5, help='Discriminator learning rate (TTUR).')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
@@ -1475,7 +1476,7 @@ if __name__ == '__main__':
         g = p.add_argument_group('Regularization & Stability')
         g.add_argument('--r1_gamma', type=float, default=16, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
         g.add_argument('--lazy_reg', type=int, default=10, help='Lazy regularization period for R1.')
-        g.add_argument('--g_clip', type=float, default=0.0, help='Gradient norm clip for G (0 or <0 to disable).')
+        g.add_argument('--g_grad_clip', type=float, default=0.0, help='Gradient norm clip for G (0 or <0 to disable).')
         g.add_argument('--logit_clamp', type=float, default=5, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
