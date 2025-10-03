@@ -1386,7 +1386,7 @@ if __name__ == '__main__':
         g.add_argument('--crops_per_image', type=int, default=200, help='Random crops per source image per epoch (per axis).')
         # 3D→2D Slicing (what D sees)
         g = p.add_argument_group('3D→2D Slicing (Discriminator view)')
-        g.add_argument('--num_slices_per_direction', type=int, default=8, help='# slices drawn along each axis per volume.')
+        g.add_argument('--num_slices_per_direction', type=int, default=6, help='# slices drawn along each axis per volume.')
         g.add_argument('--slice_sampling_strategy', type=str, default='stratified', choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
         g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
 
@@ -1397,18 +1397,18 @@ if __name__ == '__main__':
         g.add_argument('--nz', type=int, default=100, help='Latent z dimensionality for the diffusion process.')
         g.add_argument('--t_emb_dim', type=int, default=256, help='Time-embedding dimension (used in G and D blocks).')
         g.add_argument('--t_subsample', type=int, default=1, help='Stride over diffusion timesteps when sweeping D (1=all).')
-        g.add_argument('--g_unroll_k', type=int, default=2, help='Timesteps to keep in graph (0=disabled).')
+        g.add_argument('--g_unroll_k', type=int, default=1, help='Timesteps to keep in graph (0=disabled).')
         add_bool_arg(g, 'conditional', True, 'Generator enables noise/time conditioning.')
         g.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='Generator time embedding type.')
         g.add_argument('--fourier_scale', type=float, default=16.0, help='Generator fourier embedding scale (if fourier).')
-        g.add_argument('--z_emb_dim', type=int, default=256, help='Generator dimensionality of z embedding for conditioning.')
+        g.add_argument('--z_emb_dim', type=int, default=128, help='Generator dimensionality of z embedding for conditioning.')
 
         # ──────────────────────────────
         # Generator Architecture (only G)
         # ──────────────────────────────
         g = p.add_argument_group('Generator Architecture')
         g.add_argument('--num_channels_dae', type=int, default=16, help='G: initial channels in denoising backbone.')
-        g.add_argument('--ch_mult', nargs='+', type=int, default=[2, 4, 4, 8], help='G per-stage channel multipliers.')
+        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 4, 8], help='G per-stage channel multipliers.')
         g.add_argument('--num_res_blocks', type=int, default=3, help='G ResNet blocks per resolution stage.')
         g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='G resolutions (px) with self-attention.')
         g.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
@@ -1460,14 +1460,14 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Optimization & Loop')
         g.add_argument('--loss_function', type=str, default='ns', choices=['ns', 'hinge'],help='GAN loss: non-saturating (ns) or hinge.')
-        g.add_argument('--lr_g', type=float, default=2e-4, help='Generator learning rate.')
-        g.add_argument('--lr_d', type=float, default=1e-5, help='Discriminator learning rate (TTUR).')
+        g.add_argument('--lr_g', type=float, default=2.5e-4, help='Generator learning rate.')
+        g.add_argument('--lr_d', type=float, default=2e-5, help='Discriminator learning rate (TTUR).')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
         g.add_argument('--beta2', type=float, default=0.9, help='Adam β2.')
         g.add_argument('--num_epoch', type=int, default=1200, help='Max training epochs.')
-        g.add_argument('--batch_size', type=int, default=48, help='Nominal batch size (slice loader may override).')
+        g.add_argument('--batch_size', type=int, default=16, help='Nominal batch size (slice loader may override).')
         g.add_argument('--generated_images', type=int, default=2, help='# volumes generated per training iteration.')
         g.add_argument('--d_steps', type=int, default=1, help='Discriminator updates per iteration.')
 
@@ -1477,7 +1477,7 @@ if __name__ == '__main__':
         g = p.add_argument_group('Regularization & Stability')
         g.add_argument('--r1_gamma', type=float, default=18, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
         g.add_argument('--lazy_reg', type=int, default=10, help='Lazy regularization period for R1.')
-        g.add_argument('--g_grad_clip', type=float, default=0.0, help='Gradient norm clip for G (0 or <0 to disable).')
+        g.add_argument('--g_grad_clip', type=float, default=1.0, help='Gradient norm clip for G (0 or <0 to disable).')
         g.add_argument('--logit_clamp', type=float, default=5, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
