@@ -208,6 +208,7 @@ class Discriminator_medium(nn.Module):
         # Gaussian random feature embedding layer for time
         self.use_checkpoint = use_checkpoint
         self.act = act
+        self.predict_plane = predict_plane
         self.t_embed = TimestepEmbedding(
             embedding_dim=t_emb_dim,
             hidden_dim=t_emb_dim,
