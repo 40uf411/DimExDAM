@@ -233,7 +233,7 @@ def get_models(args, device: torch.device):
 
     netG = NCSNpp(args).to(device)
     act = nn.LeakyReLU(0.2)
-    if args.image_size < 65:
+    if args.image_size < 63:
         netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D, predict_plane=args.predict_plane)
     elif args.image_size < 129:
         netD = Discriminator_medium(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D, predict_plane=args.predict_plane)
@@ -1397,7 +1397,7 @@ if __name__ == '__main__':
         g.add_argument('--nz', type=int, default=100, help='Latent z dimensionality for the diffusion process.')
         g.add_argument('--t_emb_dim', type=int, default=256, help='Time-embedding dimension (used in G and D blocks).')
         g.add_argument('--t_subsample', type=int, default=1, help='Stride over diffusion timesteps when sweeping D (1=all).')
-        g.add_argument('--g_unroll_k', type=int, default=1, help='Timesteps to keep in graph (0=disabled).')
+        g.add_argument('--g_unroll_k', type=int, default=0, help='Timesteps to keep in graph (0=disabled).')
         add_bool_arg(g, 'conditional', True, 'Generator enables noise/time conditioning.')
         g.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='Generator time embedding type.')
         g.add_argument('--fourier_scale', type=float, default=16.0, help='Generator fourier embedding scale (if fourier).')
@@ -1408,7 +1408,7 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Generator Architecture')
         g.add_argument('--num_channels_dae', type=int, default=16, help='G: initial channels in denoising backbone.')
-        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 4, 8], help='G per-stage channel multipliers.')
+        g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='G per-stage channel multipliers.')
         g.add_argument('--num_res_blocks', type=int, default=3, help='G ResNet blocks per resolution stage.')
         g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='G resolutions (px) with self-attention.')
         g.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
