@@ -1256,7 +1256,7 @@ def train(args):
                 g_total = g_loss_accum / max(1, len(steps_list))
             scalerG.scale(g_total).backward()
             scalerG.unscale_(optG)
-            if args.g_grad_clip > 1:
+            if args.g_grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=g_grad_clip)
             scalerG.step(optG); scalerG.update();
             if use_ema: ema_update()
@@ -1409,11 +1409,11 @@ if __name__ == '__main__':
         g = p.add_argument_group('Generator Architecture')
         g.add_argument('--num_channels_dae', type=int, default=16, help='G: initial channels in denoising backbone.')
         g.add_argument('--ch_mult', nargs='+', type=int, default=[1, 2, 2, 4], help='G per-stage channel multipliers.')
-        g.add_argument('--num_res_blocks', type=int, default=3, help='G ResNet blocks per resolution stage.')
+        g.add_argument('--num_res_blocks', type=int, default=2, help='G ResNet blocks per resolution stage.')
         g.add_argument('--attn_resolutions', nargs='+', type=int, default=[16], help='G resolutions (px) with self-attention.')
         g.add_argument('--n_mlp', type=int, default=3, help='number of mlp layers for z')
         g.add_argument('--dropout', type=float, default=0.0, help='G dropout in ResNet blocks.')
-        add_bool_arg(g, 'resamp_with_conv', False, 'G uses conv-based up/downsampling.')
+        add_bool_arg(g, 'resamp_with_conv', True, 'G uses conv-based up/downsampling.')
         add_bool_arg(g, 'fir', False, 'G uses FIR up/downsampling kernels.')
         g.add_argument('--fir_kernel', nargs='+', type=int, default=[1, 3, 3, 1], help='FIR kernel coefficients (if --fir).')
         add_bool_arg(g, 'skip_rescale', True, 'G skip-rescale trick for residual blocks.')
@@ -1460,8 +1460,8 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Optimization & Loop')
         g.add_argument('--loss_function', type=str, default='ns', choices=['ns', 'hinge'],help='GAN loss: non-saturating (ns) or hinge.')
-        g.add_argument('--lr_g', type=float, default=2.5e-4, help='Generator learning rate.')
-        g.add_argument('--lr_d', type=float, default=2e-5, help='Discriminator learning rate (TTUR).')
+        g.add_argument('--lr_g', type=float, default=2e-4, help='Generator learning rate.')
+        g.add_argument('--lr_d', type=float, default=1e-5, help='Discriminator learning rate (TTUR).')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=0, help='Linear LR warmup steps at start of training.')
         g.add_argument('--beta1', type=float, default=0.5, help='Adam β1.')
@@ -1469,7 +1469,7 @@ if __name__ == '__main__':
         g.add_argument('--num_epoch', type=int, default=1200, help='Max training epochs.')
         g.add_argument('--batch_size', type=int, default=16, help='Nominal batch size (slice loader may override).')
         g.add_argument('--generated_images', type=int, default=2, help='# volumes generated per training iteration.')
-        g.add_argument('--d_steps', type=int, default=1, help='Discriminator updates per iteration.')
+        g.add_argument('--d_steps', type=int, default=3, help='Discriminator updates per iteration.')
 
         # ──────────────────────────────
         # Regularization & Stability
