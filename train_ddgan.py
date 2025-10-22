@@ -37,7 +37,7 @@ try:
 except ImportError:
     print("Comet ML not installed. Please install with: pip install comet_ml")
     raise
-
+from comet_ml.integration.pytorch import watch
 
 import math
 import random
@@ -880,6 +880,8 @@ def train(args):
 
     # Models
     netG, optG, schedulerG, scalerG, netD, optD, scalerD, schedulerD = get_models(args, device)
+    watch(netG)
+    watch(netD)
     coeff = DiffusionCoefficients(args, device)
     pos_coeff = PosteriorCoefficients(args, device)
 
@@ -987,7 +989,7 @@ def train(args):
         if sigma <= 0:
             return imgs
         k = int(2 * math.ceil(3 * sigma) + 1)
-        k = max(3, min(k, kmax))  # cap kernel so blur stays light
+        k = max(5, min(k, kmax))  # cap kernel so blur stays light
         # 1D kernel
         coords = torch.arange(k, device=imgs.device, dtype=imgs.dtype) - (k - 1) / 2
         g = torch.exp(-(coords ** 2) / (2 * sigma * sigma))
@@ -1095,11 +1097,17 @@ def train(args):
         for _ in inner:
             x_img = next(x_iter); y_img = next(y_iter); z_img = next(z_iter)
             real_imgs, plane_labels = _concat_and_shuffle(x_img, y_img, z_img, device)
+            real_score = torch.ones(real_imgs.size(0), device=device)
+            
+            # replace the plan value of 15% of the dataset and flip their real score to 0 to make the discriminator sensitive to plane information
+            idx_flip = torch.randperm(real_imgs.size(0), device=device)[:int(0.15 * real_imgs.size(0))]
+            plane_labels[idx_flip] = torch.randint(0, 3, (idx_flip.size(0),), device=device, dtype=torch.long)
+            real_score[idx_flip] = 0.0
+            
             plane_labels_encoded = F.one_hot(plane_labels, num_classes=3).to(torch.float32)
             real_imgs = _apply_low_pass_on_reals(real_imgs, epoch, args)
 
             t_indices = list(range(args.num_timesteps - 1, -1, -t_stride))
-            num_t_subiters = len(t_indices)
 
             real_logit_sum = torch.zeros(args.num_timesteps, device=device)
             real_count = torch.zeros(args.num_timesteps, device=device)
@@ -1118,31 +1126,47 @@ def train(args):
                 d_loss_real_aux_accum = 0.0
                 x_t_for_r1 = x_tp1_for_r1 = t_for_r1 = labs_for_r1 = None
                 with autocast_ctx:
-                    for _k in range(num_t_subiters):
-                        t_real = torch.randint(0, args.num_timesteps, (real_imgs.size(0),), device=device, dtype=torch.int64)
-                        x_t, x_tp1 = q_sample_pairs(coeff, real_imgs, t_real)
-                        x_t.requires_grad_(True)
-                        def fwd(curr_mb, prev_mb, labs_mb, t_mb):
-                            return netD(curr_mb, t_mb, labs_mb, prev_mb) if args.predict_plane else netD(curr_mb, t_mb, labs_mb, prev_mb)
-                        logits, plane_preds = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
-                        logits = logits.view(-1)
-                        if logit_clamp is not None:
-                            logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
-                        if args.loss_function == "ns":
-                            d_loss_real = F.softplus(-logits).mean()
-                        elif args.loss_function == "hinge":
-                            d_loss_real = F.relu(1.0 - logits).mean()
-                        else:
-                            raise ValueError(f"Unknown loss function: {args.loss_function}")
-                        # Auxiliary classification loss
-                        d_loss_real_aux_accum = d_loss_real_aux_accum + F.cross_entropy(plane_labels_encoded, plane_labels, reduction='mean')
-                        d_loss_real_accum = d_loss_real_accum + d_loss_real
-                        with torch.no_grad():
-                            for t_val in torch.unique(t_real):
-                                mask = (t_real == t_val); real_logit_sum[t_val] += logits[mask].mean(); real_count[t_val] += 1
-                        if x_t_for_r1 is None:
-                            x_t_for_r1 = x_t.detach(); x_tp1_for_r1 = x_tp1.detach(); t_for_r1 = t_real.detach(); labs_for_r1 = plane_labels.detach()
-
+                    t_real = torch.randint(0, args.num_timesteps, (real_imgs.size(0),), device=device, dtype=torch.int64)
+                    x_t, x_tp1 = q_sample_pairs(coeff, real_imgs, t_real)
+                    
+                    # replace the timestep value of 15% of the dataset and flip their real score to 0 to make the discriminator sensitive to timestep information
+                    idx_t_flip = torch.randperm(real_imgs.size(0), device=device)[:int(0.15 * real_imgs.size(0))]
+                    t_real[idx_t_flip] = torch.randint(0, args.num_timesteps, (idx_t_flip.size(0),), device=device, dtype=torch.int64)
+                    real_score[idx_t_flip] = 0.0
+                    
+                    x_t.requires_grad_(True)
+                    def fwd(curr_mb, prev_mb, labs_mb, t_mb):
+                        return netD(curr_mb, t_mb, labs_mb, prev_mb) if args.predict_plane else netD(curr_mb, t_mb, labs_mb, prev_mb)
+                    logits, plane_preds = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
+                    logits = logits.view(-1)
+                    if args.loss_function == "ns":
+                        # Use binary cross-entropy with logits. This is a general form of the non-saturating
+                        # loss that directly uses the `real_score` as the target labels for the logits.
+                        d_loss_real = F.binary_cross_entropy_with_logits(logits, real_score)
+                    elif args.loss_function == "hinge":
+                        # Convert real_score from {1, 0} to target labels {+1, -1}.
+                        target = 2 * real_score - 1
+                        # Apply the hinge loss formula: max(0, 1 - target * logit).
+                        # This pushes logits towards >= 1 for real pairs and <= -1 for flipped-plane pairs.
+                        d_loss_real = F.relu(1.0 - target * logits).mean()
+                    elif args.loss_function == "wgan":
+                        # For WGAN, we want to maximize logits for real pairs and minimize for fake/flipped pairs.
+                        # Convert real_score from {1, 0} to target labels {+1, -1}.
+                        target = 2 * real_score - 1
+                        # The loss is -target * logit.
+                        # If target is 1 (real), loss is -logit (pushing logit up).
+                        # If target is -1 (flipped), loss is +logit (pushing logit down).
+                        d_loss_real = (-target * logits).mean()
+                    else:
+                        raise ValueError(f"Unknown loss function: {args.loss_function}")
+                    # Auxiliary classification loss
+                    d_loss_real_aux_accum = d_loss_real_aux_accum + F.cross_entropy(plane_labels_encoded, plane_labels, reduction='mean')
+                    d_loss_real_accum = d_loss_real_accum + d_loss_real
+                    with torch.no_grad():
+                        for t_val in torch.unique(t_real):
+                            mask = (t_real == t_val); real_logit_sum[t_val] += logits[mask].mean(); real_count[t_val] += 1
+                    if x_t_for_r1 is None:
+                        x_t_for_r1 = x_t.detach(); x_tp1_for_r1 = x_tp1.detach(); t_for_r1 = t_real.detach(); labs_for_r1 = plane_labels.detach()
                 # Fake: sweep t and score
                 with autocast_ctx:
                     x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
@@ -1168,24 +1192,35 @@ def train(args):
                         fake_curr = torch.cat([cur_x, cur_y, cur_z], dim=0)
                         fake_prev = torch.cat([prev_x, prev_y, prev_z], dim=0)
                         labs = torch.cat([lab_x, lab_y, lab_z], dim=0)
+                        fake_score = torch.ones(fake_curr.size(0), device=device)
+                        #  replace the plan value of 15% of the dataset and flip their real score to 0 to make the discriminator sensitive to plane information
+                        idx_flip = torch.randperm(cur_x.size(0), device=device)[:int(0.15 * cur_x.size(0))]
+                        labs[idx_flip] = torch.randint(0, 3, (idx_flip.size(0),), device=device, dtype=torch.long)
+                        fake_score[idx_flip] = 0.0
                         labs_encoded = F.one_hot(labs, num_classes=3).to(torch.float32)
                         perm = torch.randperm(fake_curr.size(0), device=device)
                         fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]; labs_encoded = labs_encoded[perm]
                         t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
+                        # replace the timestep value of 15% of the dataset and flip their real score to 0 to make the discriminator sensitive to timestep information
+                        idx_t_flip = torch.randperm(cur_x.size(0), device=device)[:int(0.15 * cur_x.size(0))]
+                        t_full[idx_t_flip] = torch.randint(0, args.num_timesteps, (idx_t_flip.size(0),), device=device, dtype=torch.int64)
+                        fake_score[idx_t_flip] = 0.0
                         def fwd(curr_mb, prev_mb, labs_mb, t_mb):
                             return netD(curr_mb, t_mb, labs_mb, prev_mb)
                         logits, plane_preds = _microbatch_loop(fake_curr.detach(), fake_prev.detach(), labs, t_full, mb_slices, fwd)
                         logits = logits.view(-1)
-                        if logit_clamp is not None:
-                            logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
                         if args.loss_function == "ns":
-                            d_loss_fake = F.softplus(logits).mean()
+                            d_loss_fake = F.binary_cross_entropy_with_logits(logits, 1.0 - fake_score)
                         elif args.loss_function == "hinge":
-                            d_loss_fake = F.relu(1.0 + logits).mean()
+                            target = 1.0 - 2.0 * fake_score
+                            d_loss_fake = F.relu(1.0 - target * logits).mean()
+                        elif args.loss_function == "wgan":
+                            target = 1.0 - 2.0 * fake_score
+                            d_loss_fake = (-target * logits).mean()
                         else:
                             raise ValueError(f"Unknown loss function: {args.loss_function}")
                         d_loss_fake_accum = d_loss_fake_accum + d_loss_fake
-                        d_loss_fake_aux_accum = d_loss_fake_aux_accum + F.cross_entropy(labs_encoded, plane_preds, reduction='mean')
+                        d_loss_fake_aux_accum = d_loss_fake_aux_accum + F.cross_entropy(plane_preds, labs_encoded, reduction='mean')
                         with torch.no_grad():
                             fake_logit_sum[t_idx] += logits.mean(); fake_count[t_idx] += 1
                         x_3d_prev = x_3d.detach()
@@ -1196,12 +1231,35 @@ def train(args):
 
                 # Lazy R1
                 d_reg = torch.zeros((), device=device)
-                if (lazy_reg is None) or (global_step % lazy_reg == 0):
-                    x_t_reg = x_t_for_r1.to(torch.float32).requires_grad_(True)
-                    x_tp1_reg = x_tp1_for_r1.to(torch.float32)
-                    D_real_reg = netD(x_t_reg, t_for_r1, labs_for_r1, x_tp1_reg)[0].sum()
-                    grad = torch.autograd.grad(D_real_reg, x_t_reg, create_graph=True)[0]
-                    d_reg = (grad.view(grad.size(0), -1).norm(2, dim=1) ** 2).mean() * (float(getattr(args, 'r1_gamma', 0.5)) / 2)
+                if args.loss_function != "wgan" and (lazy_reg is None or global_step % lazy_reg == 0):
+                    real_mask = (real_score == 1.0)
+                    if real_mask.any():
+                        x_t_reg = x_t[real_mask].to(torch.float32).requires_grad_(True)
+                        x_tp1_reg = x_tp1[real_mask].to(torch.float32)
+                        t_reg = t_real[real_mask]
+                        labs_reg = plane_labels[real_mask]
+                        D_real_reg, _ = netD(x_t_reg, t_reg, labs_reg, x_tp1_reg)
+                        D_real_reg_sum = D_real_reg.sum()
+                        grad = torch.autograd.grad(D_real_reg_sum, x_t_reg, create_graph=True)[0]
+                        d_reg = (grad.view(grad.size(0), -1).norm(2, dim=1) ** 2).mean()
+                        d_reg = d_reg * (float(getattr(args, 'r1_gamma', 0.5)) / 2)
+
+                # calculate gradient penalty (for the case of using wgan loss)
+                if args.loss_function == "wgan" and (lazy_reg is None or global_step % lazy_reg == 0):
+                        continue # needs work
+                        alpha = torch.rand(x_t.size(0), 1, 1, 1, device=device)
+                        interpolates = (alpha * x_t.data + ((1 - alpha) * x_fake.data)).requires_grad_(True)
+                        disc_interpolates, _ = netD(interpolates, t_real, plane_labels, x_tp1)
+                        gradients = torch.autograd.grad(
+                            outputs=disc_interpolates,
+                            inputs=interpolates,
+                            grad_outputs=torch.ones_like(disc_interpolates, device=device),
+                            create_graph=True,
+                            retain_graph=True,
+                        )[0]
+                        gradients = gradients.view(gradients.size(0), -1)
+                        gradient_penalty = ((gradients.norm(2, dim=1) - 1) ** 2).mean()
+                        d_reg = gradient_penalty * float(getattr(args, 'gp_gamma', 10.0))
 
                 d_total = d_loss_real_mean + d_loss_fake_mean + d_reg + aux_classif_weight * (d_loss_real_aux_mean + d_loss_fake_aux_mean)
                 scalerD.scale(d_total).backward()
@@ -1245,6 +1303,8 @@ def train(args):
                         g_loss = F.softplus(-logits).mean()
                     elif args.loss_function == "hinge":
                         g_loss = -logits.mean()
+                    elif args.loss_function == "wgan":
+                        g_loss = logits.mean()
                     else:
                         raise ValueError(f"Unknown loss function: {args.loss_function}")
                     g_loss_accum = g_loss_accum + g_loss
@@ -1383,10 +1443,10 @@ if __name__ == '__main__':
             'y': glob('/export/home/aaouf/workspace/images/lemmens_slices/slice_y*'),
             'z': glob('/export/home/aaouf/workspace/images/lemmens_slices/slice_z*'),
         }, help='Dict axis->list of TIFF paths.')
-        g.add_argument('--crops_per_image', type=int, default=200, help='Random crops per source image per epoch (per axis).')
+        g.add_argument('--crops_per_image', type=int, default=100, help='Random crops per source image per epoch (per axis).')
         # 3D→2D Slicing (what D sees)
         g = p.add_argument_group('3D→2D Slicing (Discriminator view)')
-        g.add_argument('--num_slices_per_direction', type=int, default=6, help='# slices drawn along each axis per volume.')
+        g.add_argument('--num_slices_per_direction', type=int, default=8, help='# slices drawn along each axis per volume.')
         g.add_argument('--slice_sampling_strategy', type=str, default='stratified', choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
         g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
 
@@ -1429,9 +1489,9 @@ if __name__ == '__main__':
         # Generator Output Schedule (tanh temperature)
         # ──────────────────────────────
         g = p.add_argument_group('Generator Output Schedule')
-        add_bool_arg(g, 'not_use_tanh', True, 'G removes final tanh (linear output); clamp only when saving.')
-        g.add_argument('--tanh_temp_start', type=float, default=0.35, help='Start temperature L for tanh(L·x) on G logits.')
-        g.add_argument('--tanh_temp_inc_till', type=float, default=5.0, help='Epoch when tanh(L·x) anneals to tanh(x).')
+        add_bool_arg(g, 'not_use_tanh', False, 'G removes final tanh (linear output); clamp only when saving.')
+        g.add_argument('--tanh_temp_start', type=float, default=0.4, help='Start temperature L for tanh(L·x) on G logits.')
+        g.add_argument('--tanh_temp_inc_till', type=float, default=15.0, help='Epoch when tanh(L·x) anneals to tanh(x).')
 
         # ──────────────────────────────
         # Discriminator Controls & Aux Tasks
@@ -1469,7 +1529,7 @@ if __name__ == '__main__':
         g.add_argument('--num_epoch', type=int, default=1200, help='Max training epochs.')
         g.add_argument('--batch_size', type=int, default=16, help='Nominal batch size (slice loader may override).')
         g.add_argument('--generated_images', type=int, default=2, help='# volumes generated per training iteration.')
-        g.add_argument('--d_steps', type=int, default=3, help='Discriminator updates per iteration.')
+        g.add_argument('--d_steps', type=int, default=5, help='Discriminator updates per iteration.')
 
         # ──────────────────────────────
         # Regularization & Stability
@@ -1477,21 +1537,21 @@ if __name__ == '__main__':
         g = p.add_argument_group('Regularization & Stability')
         g.add_argument('--r1_gamma', type=float, default=18, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
         g.add_argument('--lazy_reg', type=int, default=10, help='Lazy regularization period for R1.')
-        g.add_argument('--g_grad_clip', type=float, default=1.0, help='Gradient norm clip for G (0 or <0 to disable).')
-        g.add_argument('--logit_clamp', type=float, default=5, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
+        g.add_argument('--g_grad_clip', type=float, default=1, help='Gradient norm clip for G (0 or <0 to disable).')
+        g.add_argument('--logit_clamp', type=float, default=12, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
         # Augmentation: Low-pass Curriculum (+ DiffAug)
         # ──────────────────────────────
         g = p.add_argument_group('Augmentation')
         add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (flips/transpose) applied symmetrically in D.')
-        add_bool_arg(g, 'low_pass', False, 'Enable light Gaussian low-pass on REAL images only.')
-        g.add_argument('--low_pass_ch1', type=int, default=2, help='Epoch checkpoint 1 (end of level-2 blur).')
-        g.add_argument('--low_pass_ch2', type=int, default=4, help='Epoch checkpoint 2 (end of level-1 blur).')
-        g.add_argument('--low_pass_sigma_lvl2', type=float, default=0.6, help='Sigma for level-2 (earliest stage) blur; keep mild (<=1.0).')
-        g.add_argument('--low_pass_sigma_lvl1', type=float, default=0.6, help='Sigma for level-1 (middle stage) blur; very light (<=0.6).')
+        add_bool_arg(g, 'low_pass', True, 'Enable light Gaussian low-pass on REAL images only.')
+        g.add_argument('--low_pass_ch1', type=int, default=4, help='Epoch checkpoint 1 (end of level-2 blur).')
+        g.add_argument('--low_pass_ch2', type=int, default=6, help='Epoch checkpoint 2 (end of level-1 blur).')
+        g.add_argument('--low_pass_sigma_lvl2', type=float, default=0.7, help='Sigma for level-2 (earliest stage) blur; keep mild (<=1.0).')
+        g.add_argument('--low_pass_sigma_lvl1', type=float, default=0.4, help='Sigma for level-1 (middle stage) blur; very light (<=0.6).')
         g.add_argument('--low_pass_p_clean_pre', type=float, default=0.5, help='P(keep REAL image clean) before ch1.')
-        g.add_argument('--low_pass_p_clean_mid', type=float, default=0.75, help='P(keep REAL image clean) between ch1 and ch2.')
+        g.add_argument('--low_pass_p_clean_mid', type=float, default=0.15, help='P(keep REAL image clean) between ch1 and ch2.')
 
         # ──────────────────────────────
         # Evaluation & Checkpoints
@@ -1504,7 +1564,7 @@ if __name__ == '__main__':
         # Optional Postprocess
         # ──────────────────────────────
         g = p.add_argument_group('Optional Postprocess')
-        g.add_argument('--two_phase_threshold', type=float, default=None, help='If set, apply 2-phase threshold at this value for logging only.')
+        g.add_argument('--two_phase_threshold', type=float, default=-0.2, help='If set, apply 2-phase threshold at this value for logging only.')
 
         return p
 
