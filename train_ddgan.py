@@ -212,7 +212,7 @@ def sample_posterior(coeff: PosteriorCoefficients, x0: torch.Tensor, x_t: torch.
     return mean + nz * std * noise
 
 
-def sample_from_model_3d(coeff: PosteriorCoefficients, generator: nn.Module, n_time: int, x_init: torch.Tensor, nz: int, t_stride: int = 1, reuse_z: bool = True, amp_enabled: bool = True) -> torch.Tensor:
+def sample_from_model_3d(coeff: PosteriorCoefficients, generator: nn.Module, n_time: int, x_init: torch.Tensor, nz: int, t_stride: int = 1, reuse_z: bool = True, amp_enabled: bool = True, tanh_temp: float = 1.0) -> torch.Tensor:
     x = x_init
     device = x.device
     autocast_ctx = autocast(device_type='cuda', dtype=torch.float16, enabled=amp_enabled and device.type == 'cuda')
@@ -223,7 +223,7 @@ def sample_from_model_3d(coeff: PosteriorCoefficients, generator: nn.Module, n_t
             t = torch.full((x.size(0),), i, dtype=torch.int64, device=device)
             if not reuse_z:
                 z = torch.randn(x.size(0), nz, device=device)
-            x0 = generator(x, t, z)
+            x0 = generator(x, t, z, tanh_temp)
             x = sample_posterior(coeff, x0, x, t)
     return x.detach()
 
@@ -234,11 +234,11 @@ def get_models(args, device: torch.device):
     netG = NCSNpp(args).to(device)
     act = nn.LeakyReLU(0.2)
     if args.image_size < 32:
-        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D, predict_plane=args.predict_plane)
+        netD = Discriminator_small(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D)
     elif args.image_size < 63:
-        netD = Discriminator_medium(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D, predict_plane=args.predict_plane)
+        netD = Discriminator_medium(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D)
     else:
-        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D, predict_plane=args.predict_plane)
+        netD = Discriminator_large(nc=args.num_channels, ngf=args.ngf, t_emb_dim=args.t_emb_dim, act=act, use_sn_D=args.use_sn_D)
     netD = netD.to(device)
 
     optG = optim.Adam(netG.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2), weight_decay=getattr(args, 'wd_g', 0.0))
@@ -303,30 +303,6 @@ def log_comet_gradients(experiment, models: dict, step: int):
             experiment.log_metric(f"{name}_grad_l2_step", g_l2, step=step)
             for layer_name, norm in list(layer.items())[:16]:
                 experiment.log_metric(f"{name}/{layer_name}_grad_mean_step", norm, step=step)
-
-
-def log_comet_hist_gradients(experiment, models: dict, step: int):
-    for model_name, model in models.items():
-        g_l2, _ = get_model_grad_stats(model)
-        experiment.log_metric(f"{model_name}_grad_l2_step", g_l2, step=step)
-        for name, layer in zip(model._modules, model.children()):
-            if "activ" in name or "pool" in name or "norm" in name or not hasattr(layer, "weight") or layer.weight.grad is None:
-                continue
-            wname = "%s:%s/%s.%s" % (model_name, "gradient", name, "weight")
-            bname = "%s:%s/%s.%s" % (model_name, "gradient", name, "bias")
-            experiment.log_histogram_3d(to_numpy(layer.weight.grad), name=wname, step=step)
-            experiment.log_histogram_3d(to_numpy(layer.bias.grad), name=bname, step=step)
-
-
-def log_comet_hist_weights(experiment, models: dict, step: int):
-    for model_name, model in models.items():
-        for name, layer in zip(model._modules, model.children()):
-            if "activ" in name or "pool" in name or "norm" in name or not hasattr(layer, "weight") or layer.weight.grad is None:
-                continue
-            wname = "%s.%s.%s" % (model_name, name, "weight")
-            bname = "%s.%s.%s" % (model_name, name, "bias")
-            experiment.log_histogram_3d(to_numpy(layer.weight), name=wname, step=step)
-            experiment.log_histogram_3d(to_numpy(layer.bias), name=bname, step=step)
 
 
 def to_numpy(x):
@@ -394,7 +370,7 @@ def log_comet_grid_samples(args, experiment, device, exp_path: str,
         )
         fake = sample_from_model_3d(
             pos_coeff, netG, args.num_timesteps, x0, args.nz,
-            t_stride=1, reuse_z=True, amp_enabled=True
+            t_stride=1, reuse_z=True, amp_enabled=True, tanh_temp=float(getattr(args, 'tanh_temp', 1.0))
         )
 
         BS = min(args.generated_images, 4)
@@ -833,6 +809,9 @@ def train(args):
 
     device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
 
+    # Force positional time embeddings
+    args.embedding_type = 'positional'
+
     # Paths
     parent_dir = f"./saved_info/dd_gan/{args.dataset}"
     exp_path = os.path.join(parent_dir, args.exp)
@@ -841,10 +820,8 @@ def train(args):
     # Datasets & loaders (batch per plane chosen to match fake slices per t)
     slices_per_sample = max(1, getattr(args, 'num_slices_per_direction', 8))
     slice_strategy = getattr(args, 'slice_sampling_strategy', 'stratified')
-    t_stride = max(1, getattr(args, 't_subsample', 1))
     d_steps = max(1, getattr(args, 'd_steps', 1))
     logit_clamp = getattr(args, 'logit_clamp', None)
-    g_unroll_k = int(getattr(args, 'g_unroll_k', 0))
 
     real_batch_size_per_plane = int(getattr(args, 'generated_images', 2)) * slices_per_sample
 
@@ -884,23 +861,6 @@ def train(args):
     #watch(netD)
     coeff = DiffusionCoefficients(args, device)
     pos_coeff = PosteriorCoefficients(args, device)
-
-    # EMA (optional)
-    use_ema = bool(getattr(args, 'use_ema', False))
-    ema_decay = float(getattr(args, 'ema_decay', 0.9999))
-    if use_ema:
-        import copy
-        netG_ema = copy.deepcopy(netG).eval()
-        for p in netG_ema.parameters():
-            p.requires_grad_(False)
-        @torch.no_grad()
-        def ema_update():
-            for p_ema, p in zip(netG_ema.parameters(), netG.parameters()):
-                p_ema.data.mul_(ema_decay).add_(p.data, alpha=1.0 - ema_decay)
-    else:
-        netG_ema = None
-        def ema_update():
-            return None
 
     # Two-phase threshold (Otsu if None)
     two_phase_threshold = getattr(args, 'two_phase_threshold', None)
@@ -963,25 +923,6 @@ def train(args):
         labs = torch.cat([x_lab, y_lab, z_lab], dim=0)
         perm = torch.randperm(imgs.size(0), device=device)
         return imgs[perm], labs[perm]
-
-    def _maybe_aug_pair(a, b):
-        if not getattr(args, 'use_diffaug', False):
-            return a, b
-        if torch.rand(()) < 0.5: a = torch.flip(a, dims=[-1]); b = torch.flip(b, dims=[-1])
-        if torch.rand(()) < 0.5: a = torch.flip(a, dims=[-2]); b = torch.flip(b, dims=[-2])
-        if torch.rand(()) < 0.25: a = a.transpose(-1, -2).contiguous(); b = b.transpose(-1, -2).contiguous()
-        return a, b
-
-    def _microbatch_loop(curr, prev, labs, t_vec, mb, forward_fn):
-        N = curr.size(0); outs = []; plane_preds = []
-        for i in range(0, N, mb):
-            j = min(i + mb, N)
-            logits, plane_pred = forward_fn(curr[i:j], prev[i:j], labs[i:j], t_vec[i:j])
-            if logit_clamp is not None:
-                logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
-            outs.append(logits)
-            plane_preds.append(plane_pred)
-        return torch.cat(outs, dim=0), torch.cat(plane_preds, dim=0)
 
     @torch.no_grad()
     def _gaussian_blur_2d(imgs: torch.Tensor, sigma: float, kmax: int = 9):
@@ -1058,8 +999,6 @@ def train(args):
             optD.load_state_dict(ckpt['optimizerD'])
             schedulerD.load_state_dict(ckpt['schedulerD'])
             global_step = ckpt['global_step']
-            if bool(getattr(args, 'use_ema', False)) and 'netG_ema_dict' in ckpt:
-                netG_ema.load_state_dict(ckpt['netG_ema_dict'])
             print(f"=> loaded checkpoint (epoch {ckpt['epoch']})")
         else:
             ckpt_file = os.path.join(exp_path, f"netG_{args.resume_checkpoint}.pth")
@@ -1070,10 +1009,8 @@ def train(args):
 
     # Training knobs
     amp_enabled = False #(device.type == 'cuda')
-    r1_gamma = float(getattr(args, 'r1_gamma', 0.5))
-    lazy_reg = getattr(args, 'lazy_reg', None)
     g_grad_clip = float(getattr(args, 'g_grad_clip', 1.0))
-    mb_slices = int(getattr(args, 'slices_microbatch', 2048))
+    tanh_temp = float(getattr(args, 'tanh_temp', 1.0))
 
     # Outer loop
     pbar_outer = range(init_epoch, args.num_epoch + 1)
@@ -1081,20 +1018,7 @@ def train(args):
         pbar_outer = tqdm(pbar_outer, desc='Epochs', dynamic_ncols=True)
 
     for epoch in pbar_outer:
-        # calculate the temp of tanh for this epoch start at args.tanh_temp_start and it should be 1 for epochs >= args.tanh_temp_inc_till
-        if epoch >= getattr(args, 'tanh_temp_inc_till', 0):
-            tanh_temp = 1.0
-        else:
-            temp_start = getattr(args, 'tanh_temp_start', 5.0)
-            temp_inc = (1.0 - temp_start) / max(1, (getattr(args, 'tanh_temp_inc_till', 1) - 1))
-            tanh_temp = temp_start + epoch * temp_inc
-        # calculate the weight for the aux classification loss for this epoch
-        if epoch >= getattr(args, 'loss_auxiliary_inc_till', 0):
-            aux_classif_weight = getattr(args, 'loss_auxiliary_weight_end', 0.0)
-        else:
-            w_start = getattr(args, 'loss_auxiliary_weight_start', 0.0)
-            w_inc = (getattr(args, 'loss_auxiliary_weight_end', 0.1) - w_start) / max(1, (getattr(args, 'loss_auxiliary_inc_till', 1) - 1))
-            aux_classif_weight = w_start + epoch * w_inc
+        tanh_temp_epoch = tanh_temp
         iters_per_epoch = min(len(x_loader), len(y_loader), len(z_loader))
         inner = range(iters_per_epoch)
         if getattr(args, 'verbose', True):
@@ -1103,10 +1027,9 @@ def train(args):
         for _ in inner:
             x_img = next(x_iter); y_img = next(y_iter); z_img = next(z_iter)
             real_imgs, plane_labels = _concat_and_shuffle(x_img, y_img, z_img, device)
-            plane_labels_encoded = F.one_hot(plane_labels, num_classes=3).to(torch.float32)
             real_imgs = _apply_low_pass_on_reals(real_imgs, epoch, args)
 
-            t_indices = list(range(args.num_timesteps - 1, -1, -t_stride))
+            t_indices = list(range(args.num_timesteps - 1, -1, -1))
             num_t_subiters = len(t_indices)
 
             real_logit_sum = torch.zeros(args.num_timesteps, device=device)
@@ -1123,16 +1046,11 @@ def train(args):
 
                 # Real: same # sub-iters as fake, random t each
                 d_loss_real_accum = 0.0
-                d_loss_real_aux_accum = 0.0
-                x_t_for_r1 = x_tp1_for_r1 = t_for_r1 = labs_for_r1 = None
                 with autocast_ctx:
                     for _k in range(num_t_subiters):
                         t_real = torch.randint(0, args.num_timesteps, (real_imgs.size(0),), device=device, dtype=torch.int64)
                         x_t, x_tp1 = q_sample_pairs(coeff, real_imgs, t_real)
-                        x_t.requires_grad_(True)
-                        def fwd(curr_mb, prev_mb, labs_mb, t_mb):
-                            return netD(curr_mb, t_mb, labs_mb, prev_mb) if args.predict_plane else netD(curr_mb, t_mb, labs_mb, prev_mb)
-                        logits, plane_preds = _microbatch_loop(x_t, x_tp1, plane_labels, t_real, mb_slices, fwd)
+                        logits = netD(x_t, t_real, plane_labels, x_tp1)
                         logits = logits.view(-1)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
@@ -1142,25 +1060,20 @@ def train(args):
                             d_loss_real = F.relu(1.0 - logits).mean()
                         else:
                             raise ValueError(f"Unknown loss function: {args.loss_function}")
-                        # Auxiliary classification loss
-                        d_loss_real_aux_accum = d_loss_real_aux_accum + F.cross_entropy(plane_labels_encoded, plane_labels, reduction='mean')
                         d_loss_real_accum = d_loss_real_accum + d_loss_real
                         with torch.no_grad():
                             for t_val in torch.unique(t_real):
                                 mask = (t_real == t_val); real_logit_sum[t_val] += logits[mask].mean(); real_count[t_val] += 1
-                        if x_t_for_r1 is None:
-                            x_t_for_r1 = x_t.detach(); x_tp1_for_r1 = x_tp1.detach(); t_for_r1 = t_real.detach(); labs_for_r1 = plane_labels.detach()
 
                 # Fake: sweep t and score
                 with autocast_ctx:
                     x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
                     d_loss_fake_accum = 0.0
-                    d_loss_fake_aux_accum = 0.0
                     latent_z = torch.randn(args.generated_images, args.nz, device=device)
                     for t_idx in t_indices:
                         t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
                         with torch.no_grad():
-                            x0_pred = netG(x_3d_prev, t_vec, latent_z, tanh_temp)
+                            x0_pred = netG(x_3d_prev, t_vec, latent_z, tanh_temp_epoch)
                             x_3d = sample_posterior(pos_coeff, x0_pred, x_3d_prev, t_vec)
                         max_size = x_3d.shape[-1]
                         idx_mat = create_balanced_slice_indices(args.generated_images, slices_per_sample, max_size, device=x_3d.device, strategy=slice_strategy)
@@ -1170,19 +1083,13 @@ def train(args):
                         prev_y, _    = extract_plane_slices_controlled(x_3d_prev, 'y', slice_indices_matrix=idx_mat)
                         cur_z, lab_z = extract_plane_slices_controlled(x_3d, 'z', slice_indices_matrix=idx_mat)
                         prev_z, _    = extract_plane_slices_controlled(x_3d_prev, 'z', slice_indices_matrix=idx_mat)
-                        cur_x, prev_x = _maybe_aug_pair(cur_x, prev_x)
-                        cur_y, prev_y = _maybe_aug_pair(cur_y, prev_y)
-                        cur_z, prev_z = _maybe_aug_pair(cur_z, prev_z)
                         fake_curr = torch.cat([cur_x, cur_y, cur_z], dim=0)
                         fake_prev = torch.cat([prev_x, prev_y, prev_z], dim=0)
                         labs = torch.cat([lab_x, lab_y, lab_z], dim=0)
-                        labs_encoded = F.one_hot(labs, num_classes=3).to(torch.float32)
                         perm = torch.randperm(fake_curr.size(0), device=device)
-                        fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]; labs_encoded = labs_encoded[perm]
+                        fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]
                         t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
-                        def fwd(curr_mb, prev_mb, labs_mb, t_mb):
-                            return netD(curr_mb, t_mb, labs_mb, prev_mb)
-                        logits, plane_preds = _microbatch_loop(fake_curr.detach(), fake_prev.detach(), labs, t_full, mb_slices, fwd)
+                        logits = netD(fake_curr.detach(), t_full, labs, fake_prev.detach())
                         logits = logits.view(-1)
                         if logit_clamp is not None:
                             logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
@@ -1193,15 +1100,11 @@ def train(args):
                         else:
                             raise ValueError(f"Unknown loss function: {args.loss_function}")
                         d_loss_fake_accum = d_loss_fake_accum + d_loss_fake
-                        d_loss_fake_aux_accum = d_loss_fake_aux_accum + F.cross_entropy(labs_encoded, plane_preds, reduction='mean')
                         with torch.no_grad():
                             fake_logit_sum[t_idx] += logits.mean(); fake_count[t_idx] += 1
                         x_3d_prev = x_3d.detach()
                     d_loss_real_mean = d_loss_real_accum / max(1, len(t_indices))
-                    d_loss_real_aux_mean = d_loss_real_aux_accum / max(1, len(t_indices))
                     d_loss_fake_mean = d_loss_fake_accum / max(1, len(t_indices))
-                    d_loss_fake_aux_mean = d_loss_fake_aux_accum / max(1, len(t_indices))
-
                 # Lazy R1
                 d_reg = torch.zeros((), device=device)
                 if (lazy_reg is None) or (global_step % lazy_reg == 0):
@@ -1210,23 +1113,22 @@ def train(args):
                     D_real_reg = netD(x_t_reg, t_for_r1, labs_for_r1, x_tp1_reg)[0].sum()
                     grad = torch.autograd.grad(D_real_reg, x_t_reg, create_graph=True)[0]
                     d_reg = (grad.view(grad.size(0), -1).norm(2, dim=1) ** 2).mean() * (float(getattr(args, 'r1_gamma', 0.5)) / 2)
-
-                d_total = d_loss_real_mean + d_loss_fake_mean + d_reg + aux_classif_weight * (d_loss_real_aux_mean + d_loss_fake_aux_mean)
+                d_total = d_loss_real_mean + d_loss_fake_mean + d_reg
                 scalerD.scale(d_total).backward()
                 scalerD.step(optD); scalerD.update()
 
-            # G update (optional K-step unroll)
+            # G update
             for p in netD.parameters(): p.requires_grad_(False)
             optG.zero_grad(set_to_none=True)
             autocast_ctx = autocast(device_type='cuda', dtype=torch.float16, enabled=amp_enabled) if amp_enabled else nullcontext()
             with autocast_ctx:
                 x_3d_prev = create_random_3d_noise(args.generated_images, args.num_channels, args.image_size, args.image_size, args.image_size, device)
                 g_loss_accum = 0.0
-                steps_list = t_indices; S = len(steps_list)
+                steps_list = t_indices
                 latent_z = torch.randn(args.generated_images, args.nz, device=device)
-                for s, t_idx in enumerate(steps_list):
+                for t_idx in steps_list:
                     t_vec = torch.full((args.generated_images,), t_idx, dtype=torch.int64, device=device)
-                    x0_pred = netG(x_3d_prev, t_vec, latent_z, tanh_temp)
+                    x0_pred = netG(x_3d_prev, t_vec, latent_z, tanh_temp_epoch)
                     x_3d = sample_posterior(pos_coeff, x0_pred, x_3d_prev, t_vec)
                     max_size = x_3d.shape[-1]
                     idx_mat = create_balanced_slice_indices(args.generated_images, slices_per_sample, max_size, device=x_3d.device, strategy=slice_strategy)
@@ -1239,13 +1141,10 @@ def train(args):
                     fake_curr = torch.cat([cur_x, cur_y, cur_z], dim=0)
                     fake_prev = torch.cat([prev_x, prev_y, prev_z], dim=0)
                     labs = torch.cat([lab_x, lab_y, lab_z], dim=0)
-                    labs_encoded = F.one_hot(labs, num_classes=3).to(torch.float32)
                     perm = torch.randperm(fake_curr.size(0), device=device)
-                    fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]; labs_encoded = labs_encoded[perm]
+                    fake_curr = fake_curr[perm]; fake_prev = fake_prev[perm]; labs = labs[perm]
                     t_full = torch.full((fake_curr.size(0),), t_idx, dtype=torch.int64, device=device)
-                    def fwd(curr_mb, prev_mb, labs_mb, t_mb):
-                        return netD(curr_mb, t_mb, labs_mb, prev_mb)
-                    logits, _ = _microbatch_loop(fake_curr, fake_prev.detach(), labs, t_full, mb_slices, fwd)
+                    logits = netD(fake_curr, t_full, labs, fake_prev.detach())
                     logits = logits.view(-1)
                     if logit_clamp is not None:
                         logits = logits.clamp(min=-float(logit_clamp), max=float(logit_clamp))
@@ -1256,18 +1155,13 @@ def train(args):
                     else:
                         raise ValueError(f"Unknown loss function: {args.loss_function}")
                     g_loss_accum = g_loss_accum + g_loss
-                    remaining = S - 1 - s
-                    if g_unroll_k > 0 and remaining < g_unroll_k:
-                        x_3d_prev = x_3d
-                    else:
-                        x_3d_prev = x_3d.detach()
+                    x_3d_prev = x_3d.detach()
                 g_total = g_loss_accum / max(1, len(steps_list))
             scalerG.scale(g_total).backward()
             scalerG.unscale_(optG)
             if args.g_grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(netG.parameters(), max_norm=g_grad_clip)
             scalerG.step(optG); scalerG.update();
-            if use_ema: ema_update()
 
             # Iteration logging
             global_step += 1
@@ -1280,7 +1174,6 @@ def train(args):
                 'loss/D_total': float(d_total.item()),
                 'loss/D_real': float(d_loss_real_mean.item()),
                 'loss/D_fake': float(d_loss_fake_mean.item()),
-                'loss/D_r1': float(d_reg.item()),
                 'loss/G_total': float(g_total.item()),
             }
             log_comet_metrics(experiment, metrics, global_step)
@@ -1296,7 +1189,7 @@ def train(args):
 
         # Qualitative & structural eval
         with torch.no_grad():
-            eval_G = netG_ema if (use_ema and netG_ema is not None) else netG
+            eval_G = netG
             eval_G.eval()
             Bv = max(1, getattr(args, 'eval_n_vols', 2))
             x0 = create_random_3d_noise(Bv, args.num_channels, args.image_size, args.image_size, args.image_size, device)
@@ -1304,7 +1197,7 @@ def train(args):
             for i in reversed(range(args.num_timesteps)):
                 t = torch.full((Bv,), i, dtype=torch.int64, device=device)
                 latent = torch.randn(Bv, args.nz, device=device)
-                x0_pred = eval_G(x, t, latent)
+                x0_pred = eval_G(x, t, latent, tanh_temp)
                 x = sample_posterior(pos_coeff, x0_pred, x, t).detach()
             gen_vols = x
             log_comet_grid_samples(args, experiment, device, exp_path, eval_G, pos_coeff, epoch)
@@ -1341,8 +1234,6 @@ def train(args):
                 'global_step': global_step,
                 'two_phase_threshold': two_phase_threshold,
             }
-            if use_ema and netG_ema is not None:
-                ckpt['netG_ema_dict'] = netG_ema.state_dict()
             torch.save(ckpt, os.path.join(exp_path, 'content.pth'))
             # also log latest G weights
             torch.save(netG.state_dict(), os.path.join(exp_path, f'netG_{epoch}.pth'))
@@ -1389,27 +1280,26 @@ if __name__ == '__main__':
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
             'x': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_10.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_22.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_45.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_67.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_80.tif'],
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_22.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_45.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_67.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_80.tif'],
             'y': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_10.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_137.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_411.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_538.tif'],
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_137.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_411.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_538.tif'],
             'z': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_10.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_137.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_274.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_411.tif',
-'/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_538.tif'],
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_137.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_274.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_411.tif',
+            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_538.tif'],
         }, help='Dict axis->list of TIFF paths.')
         g.add_argument('--crops_per_image', type=int, default=250, help='Random crops per source image per epoch (per axis).')
         # 3D→2D Slicing (what D sees)
         g = p.add_argument_group('3D→2D Slicing (Discriminator view)')
         g.add_argument('--num_slices_per_direction', type=int, default=16, help='# slices drawn along each axis per volume.')
         g.add_argument('--slice_sampling_strategy', type=str, default='stratified', choices=['random', 'uniform', 'stratified'], help='How slice indices are chosen within a volume.')
-        g.add_argument('--slices_microbatch', type=int, default=2048, help='Microbatch size of slices fed to D (stability knob).')
 
         # ──────────────────────────────
         # Latent & Temporal Conditioning
@@ -1417,11 +1307,7 @@ if __name__ == '__main__':
         g = p.add_argument_group('Latent & Temporal Conditioning')
         g.add_argument('--nz', type=int, default=100, help='Latent z dimensionality for the diffusion process.')
         g.add_argument('--t_emb_dim', type=int, default=256, help='Time-embedding dimension (used in G and D blocks).')
-        g.add_argument('--t_subsample', type=int, default=1, help='Stride over diffusion timesteps when sweeping D (1=all).')
-        g.add_argument('--g_unroll_k', type=int, default=0, help='Timesteps to keep in graph (0=disabled).')
         add_bool_arg(g, 'conditional', True, 'Generator enables noise/time conditioning.')
-        g.add_argument('--embedding_type', type=str, default='positional', choices=['positional', 'fourier'], help='Generator time embedding type.')
-        g.add_argument('--fourier_scale', type=float, default=16.0, help='Generator fourier embedding scale (if fourier).')
         g.add_argument('--z_emb_dim', type=int, default=128, help='Generator dimensionality of z embedding for conditioning.')
 
         # ──────────────────────────────
@@ -1443,29 +1329,21 @@ if __name__ == '__main__':
         g.add_argument('--progressive_input', type=str, default='residual', choices=['none', 'input_skip', 'residual'], help='G progressive input type.')
         g.add_argument('--progressive_combine', type=str, default='sum', choices=['sum', 'cat'], help='G: how to combine progressive paths.')
         add_bool_arg(g, 'use_checkpoint', True, 'G uses gradient checkpointing to save memory.')
-        add_bool_arg(g, 'use_ema', False, 'Exponential moving average of G for sampling.')
-        g.add_argument('--ema_decay', type=float, default=0.9999, help='EMA decay for generator weights.')
 
         # ──────────────────────────────
         # Generator Output Schedule (tanh temperature)
         # ──────────────────────────────
         g = p.add_argument_group('Generator Output Schedule')
         add_bool_arg(g, 'not_use_tanh', False, 'G removes final tanh (linear output); clamp only when saving.')
-        g.add_argument('--tanh_temp_start', type=float, default=0.4, help='Start temperature L for tanh(L·x) on G logits.')
-        g.add_argument('--tanh_temp_inc_till', type=float, default=15.0, help='Epoch when tanh(L·x) anneals to tanh(x).')
+        g.add_argument('--tanh_temp', type=float, default=1.0, help='Fixed temperature multiplier for tanh on G logits.')
 
         # ──────────────────────────────
-        # Discriminator Controls & Aux Tasks
+        # Discriminator Controls
         # (D channels are defined inside the D class; no width flag here)
         # ──────────────────────────────
-        g = p.add_argument_group('Discriminator Controls & Aux')
+        g = p.add_argument_group('Discriminator Controls')
         g.add_argument('--ngf', type=int, default=64, help='[D ONLY] Base channel multiplier for discriminator.')
         add_bool_arg(g, 'use_sn_D', True, 'Apply Spectral Normalization to all Conv/Linear in D.')
-        add_bool_arg(g, 'predict_plane', False, 'Add plane prediction output in D (auxiliary head).')
-        g.add_argument('--loss_auxiliary_weight_start', type=float, default=0.0, help='Start weight for D plane-prediction CE loss.')
-        g.add_argument('--loss_auxiliary_weight_end', type=float, default=0.2, help='End weight for D plane-prediction CE loss.')
-        g.add_argument('--loss_auxiliary_inc_till', type=float, default=0.1, help='Epoch when aux loss reaches full weight (linear ramp).')
-        # g.add_argument('--loss_auxiliary_smooth', type=float, default=0.1, help='(optional) label smoothing for plane CE.')
 
         # ──────────────────────────────
         # Diffusion Schedule (noise)
@@ -1497,15 +1375,13 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Regularization & Stability')
         g.add_argument('--r1_gamma', type=float, default=14, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
-        g.add_argument('--lazy_reg', type=int, default=10, help='Lazy regularization period for R1.')
         g.add_argument('--g_grad_clip', type=float, default=1, help='Gradient norm clip for G (0 or <0 to disable).')
         g.add_argument('--logit_clamp', type=float, default=12, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
-        # Augmentation: Low-pass Curriculum (+ DiffAug)
+        # Augmentation: Low-pass Curriculum
         # ──────────────────────────────
         g = p.add_argument_group('Augmentation')
-        add_bool_arg(g, 'use_diffaug', False, 'Light DiffAug (flips/transpose) applied symmetrically in D.')
         add_bool_arg(g, 'low_pass', True, 'Enable light Gaussian low-pass on REAL images only.')
         g.add_argument('--low_pass_ch1', type=int, default=2, help='Epoch checkpoint 1 (end of level-2 blur).')
         g.add_argument('--low_pass_ch2', type=int, default=6, help='Epoch checkpoint 2 (end of level-1 blur).')
@@ -1531,6 +1407,3 @@ if __name__ == '__main__':
 
     args = build_argparser().parse_args()
     train(args)
-
-
-
