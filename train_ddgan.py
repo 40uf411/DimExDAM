@@ -1297,6 +1297,7 @@ def train(args):
 
             d_total_mean = d_loss_total_sum / max(1, d_loss_steps)
             d_real_mean = d_loss_real_sum / max(1, d_loss_steps)
+            d_wrong_mean = d_loss_wrong_sum / max(1, d_loss_steps)
             d_fake_mean = d_loss_fake_sum / max(1, d_loss_steps)
             g_total_mean = g_loss_total_sum / max(1, g_loss_steps)
 
