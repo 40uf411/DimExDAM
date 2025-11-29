@@ -835,7 +835,7 @@ def train(args):
             batch_size=real_batch_size_per_plane,
             shuffle=True,
             num_workers=0,
-            persistent_workers=True,
+            persistent_workers=False,
             pin_memory=False,
             drop_last=True,
             worker_init_fn=_worker_init_fn,
