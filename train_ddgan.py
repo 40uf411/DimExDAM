@@ -349,7 +349,7 @@ def log_preview_real_images(experiment, x_loader, y_loader, z_loader,
         plt.savefig(path, dpi=dpi, bbox_inches='tight')
         plt.close(fig)
         try:
-            experiment.log_image(path, name=f"real_preview_epoch_{epoch}")
+            experiment.log_image(path, name=f"img_real_preview_epoch_{epoch}")
         except Exception:
             pass
     except StopIteration:
@@ -405,9 +405,92 @@ def log_comet_grid_samples(args, experiment, device, exp_path: str,
                 plt.savefig(path, dpi=dpi, bbox_inches='tight')
                 plt.close(fig)
                 try:
-                    experiment.log_image(path, name=f"{axis_name}_sample_{i}_epoch_{epoch}")
+                    experiment.log_image(path, name=f"img_{axis_name}_sample_{i}_epoch_{epoch}")
                 except Exception:
                     pass
+
+def log_denoising_trajectory_comparison(
+    args,
+    experiment,
+    device,
+    exp_path: str,
+    netG: nn.Module,
+    coeff: DiffusionCoefficients,
+    pos_coeff: PosteriorCoefficients,
+    real_loader,
+    epoch: int,
+    axis: int = 0,    # 0=x, 1=y, 2=z slicing for visualization
+    dpi: int = 350
+):
+    T = args.num_timesteps
+    try:
+        batch = next(iter(real_loader))
+        if isinstance(batch, (list, tuple)):
+            batch = batch[0]
+        real_img = batch[0:1].to(device)  # (1,C,H,W)
+    except StopIteration:
+        return
+    real_forward = []
+    x = real_img
+    real_forward.append(x.clone())
+    for t in range(T):
+        t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
+        x = q_sample(coeff, real_img, t_vec)
+        real_forward.append(x.clone())
+    real_reverse = [real_forward[-1]]
+    z = torch.randn(1, args.nz, device=device)
+    x = real_forward[-1]
+    for t in reversed(range(T)):
+        t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
+        x0_pred = netG(x, t_vec, z, float(getattr(args, "tanh_temp", 1.0)))
+        x = sample_posterior(pos_coeff, x0_pred, x, t_vec)
+        real_reverse.append(x.clone())
+    real_reverse = real_reverse[::-1]
+    gen_reverse = []
+    x = create_random_3d_noise(1, args.num_channels, args.image_size, args.image_size, args.image_size, device)
+    if axis == 0:
+        x_2d = x[:, :, 0, :, :]
+    elif axis == 1:
+        x_2d = x[:, :, :, 0, :]
+    else:
+        x_2d = x[:, :, :, :, 0]
+    gen_reverse.append(x_2d.clone())
+    z = torch.randn(1, args.nz, device=device)
+    for t in reversed(range(T)):
+        t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
+        x0_pred = netG(x, t_vec, z, float(getattr(args, "tanh_temp", 1.0)))
+        x = sample_posterior(pos_coeff, x0_pred, x, t_vec)
+        if axis == 0:
+            x_2d = x[:, :, 0, :, :]
+        elif axis == 1:
+            x_2d = x[:, :, :, 0, :]
+        else:
+            x_2d = x[:, :, :, :, 0]
+        gen_reverse.append(x_2d.clone())
+    gen_reverse = gen_reverse[::-1]
+    fig, axes = plt.subplots(nrows=2, ncols=T+1, figsize=(2.5*(T+1), 5))
+    for i in range(T+1):
+        arr_r = _to_display_np(real_reverse[i][0])
+        ax = axes[0, i]
+        ax.imshow(arr_r, cmap="gray", vmin=0, vmax=1)
+        if i == 0:
+            ax.set_ylabel("Real → Denoised", fontsize=11)
+        ax.set_title(f"t={i}", fontsize=10)
+        ax.axis("off")
+        arr_g = _to_display_np(gen_reverse[i][0])
+        ax = axes[1, i]
+        ax.imshow(arr_g, cmap="gray", vmin=0, vmax=1)
+        if i == 0:
+            ax.set_ylabel("Noise → Generated", fontsize=11)
+        ax.axis("off")
+    plt.tight_layout(pad=0.3)
+    path = f"{exp_path}/denoising_trajectory_epoch_{epoch}.png"
+    plt.savefig(path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    try:
+        experiment.log_image(path, name=f"denoising_trajectory_epoch_{epoch}")
+    except Exception:
+        pass
 
 
 def log_intensity_stats_and_plot(experiment,
@@ -1348,6 +1431,18 @@ def train(args):
                 _apply_low_pass_on_reals, args
             )
             log_intensity_stats_and_plot(experiment, next(x_iter), gen_vols, exp_path, epoch)
+            log_denoising_trajectory_comparison(
+                args=args,
+                experiment=experiment,
+                device=device,
+                exp_path=exp_path,
+                netG=netG,
+                coeff=coeff,
+                pos_coeff=pos_coeff,
+                real_loader=x_loader,   # or y_loader / z_loader
+                epoch=epoch,
+                axis=0                  # 0=x, 1=y, 2=z
+            )
             structural_descriptors_compare(
                 next(x_iter), gen_vols,
                 experiment=experiment,
