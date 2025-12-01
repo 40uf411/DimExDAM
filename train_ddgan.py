@@ -1529,23 +1529,11 @@ if __name__ == '__main__':
         g.add_argument('--num_channels', type=int, default=1, help='Image channels (1=grayscale).')
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
-            'x': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_10.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_22.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_45.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_67.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_80.tif'],
-            'y': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_10.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_137.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_411.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_538.tif'],
-            'z': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_10.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_137.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_274.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_411.tif',
-            '/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_538.tif'],
+            'x': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_x_22.tif',],
+            'y': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_y_274.tif',],
+            'z': ['/export/home/aaouf/workspace/images/illite_mp_slices/slice_z_538.tif'],
         }, help='Dict axis->list of TIFF paths.')
-        g.add_argument('--crops_per_image', type=int, default=250, help='Random crops per source image per epoch (per axis).')
+        g.add_argument('--crops_per_image', type=int, default=500, help='Random crops per source image per epoch (per axis).')
         # 3D→2D Slicing (what D sees)
         g = p.add_argument_group('3D→2D Slicing (Discriminator view)')
         g.add_argument('--num_slices_per_direction', type=int, default=16, help='# slices drawn along each axis per volume.')
@@ -1610,7 +1598,7 @@ if __name__ == '__main__':
         g = p.add_argument_group('Optimization & Loop')
         g.add_argument('--loss_function', type=str, default='ns', choices=['ns', 'hinge'],help='GAN loss: non-saturating (ns) or hinge.')
         g.add_argument('--lr_g', type=float, default=1e-4, help='Generator learning rate.')
-        g.add_argument('--lr_d', type=float, default=5e-5, help='Discriminator learning rate (TTUR).')
+        g.add_argument('--lr_d', type=float, default=3e-5, help='Discriminator learning rate (TTUR).')
         add_bool_arg(g, 'no_lr_decay', False, 'Disable LR decay / schedulers.')
         g.add_argument('--warmup_steps', type=int, default=500, help='Linear LR warmup steps at start of training.')
         g.add_argument('--beta1', type=float, default=0.0, help='Adam β1.')
@@ -1626,7 +1614,7 @@ if __name__ == '__main__':
         # ──────────────────────────────
         g = p.add_argument_group('Regularization & Stability')
         g.add_argument('--r1_gamma', type=float, default=10, help='R1 penalty strength on real images (zero-centered grad penalty) to D.')
-        g.add_argument('--g_grad_clip', type=float, default=1, help='Gradient norm clip for G (0 or <0 to disable).')
+        g.add_argument('--g_grad_clip', type=float, default=3, help='Gradient norm clip for G (0 or <0 to disable).')
         g.add_argument('--logit_clamp', type=float, default=10, help='Safety clamp for D logits (diagnostic; avoid relying on it).')
 
         # ──────────────────────────────
