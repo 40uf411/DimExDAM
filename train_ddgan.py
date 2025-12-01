@@ -409,7 +409,7 @@ def log_comet_grid_samples(args, experiment, device, exp_path: str,
                 except Exception:
                     pass
 
-def log_denoising_trajectory_comparison(
+def log_forward_vs_reverse_trajectory(
     args,
     experiment,
     device,
@@ -419,16 +419,19 @@ def log_denoising_trajectory_comparison(
     pos_coeff,
     real_loader,
     epoch: int,
-    axis: int = 0,   # 0=x, 1=y, 2=z
+    axis: int = 0,   # 0=x, 1=y, 2=z slice direction
     dpi: int = 350
 ):
     """
     2×(T+1) plot:
-    Row 1: REAL → forward noisy → reverse denoised
-    Row 2: NOISE → reverse denoised (generated)
 
-    netG ALWAYS receives full 3D volumes.
-    Only 2D slicing is used for visualization.
+    Row 1: REAL forward NOISING trajectory
+           x0 → q(x1|x0) → ... → q(xT|x0)
+
+    Row 2: GENERATED reverse DENOISING trajectory
+           xT → G → ... → x0
+
+    This is the correct diffusion diagnostic you asked for.
     """
 
     T = args.num_timesteps
@@ -440,44 +443,23 @@ def log_denoising_trajectory_comparison(
         batch = next(iter(real_loader))
         if isinstance(batch, (list, tuple)):
             batch = batch[0]
-        x_real2d = batch[0:1].to(device)  # (1,1,64,64)
+        x_real2d = batch[0:1].to(device)  # (1,1,H,W)
     except StopIteration:
-        print("[WARN] Could not fetch real batch for denoising trajectory.")
+        print("[WARN] Could not fetch real batch.")
         return
 
-    # Lift 2D → fake 3D stack for trajectory testing
-    x_real3d = x_real2d.unsqueeze(2).repeat(
-        1, 1, args.image_size, 1, 1
-    )  # (1,1,D,H,W)
-
     # ------------------------------------------------------------
-    # 2. FORWARD DIFFUSION (REAL)
+    # 2. REAL forward NOISING (2D → 2D)
     # ------------------------------------------------------------
-    real_forward = [x_real3d.clone()]
+    real_forward = [x_real2d.clone()]
     for t in range(T):
         t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
-        x_noisy = q_sample(coeff, x_real3d, t_vec)
+        x_noisy = q_sample(coeff, x_real2d, t_vec)
         real_forward.append(x_noisy.clone())
 
     # ------------------------------------------------------------
-    # 3. REVERSE DENOISING (REAL)
+    # 3. PURE GENERATION: reverse DENOISING in 3D
     # ------------------------------------------------------------
-    real_reverse = [real_forward[-1]]
-    x = real_forward[-1]
-    z = torch.randn(1, args.nz, device=device)
-
-    for t in reversed(range(T)):
-        t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
-        x0_pred = netG(x, t_vec, z, float(getattr(args, "tanh_temp", 1.0)))
-        x = sample_posterior(pos_coeff, x0_pred, x, t_vec)
-        real_reverse.append(x.clone())
-
-    real_reverse = real_reverse[::-1]
-
-    # ------------------------------------------------------------
-    # 4. PURE GENERATION (NOISE → denoised)
-    # ------------------------------------------------------------
-    gen_reverse = []
     x = create_random_3d_noise(
         1, args.num_channels,
         args.image_size, args.image_size, args.image_size,
@@ -485,7 +467,7 @@ def log_denoising_trajectory_comparison(
     )
 
     z = torch.randn(1, args.nz, device=device)
-    gen_reverse.append(x.clone())
+    gen_reverse = [x.clone()]
 
     for t in reversed(range(T)):
         t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
@@ -493,10 +475,10 @@ def log_denoising_trajectory_comparison(
         x = sample_posterior(pos_coeff, x0_pred, x, t_vec)
         gen_reverse.append(x.clone())
 
-    gen_reverse = gen_reverse[::-1]
+    gen_reverse = gen_reverse[::-1]  # x0 ... xT
 
     # ------------------------------------------------------------
-    # 5. Extract SAME 2D slice for ALL timesteps
+    # 4. Extract consistent 2D slices from 3D generation
     # ------------------------------------------------------------
     def pick_slice(vol):
         if axis == 0:
@@ -506,47 +488,47 @@ def log_denoising_trajectory_comparison(
         else:
             return vol[:, :, :, :, vol.shape[4] // 2]
 
-    real_slices = [pick_slice(v)[0] for v in real_reverse]
-    gen_slices  = [pick_slice(v)[0] for v in gen_reverse]
+    gen_slices = [pick_slice(v)[0] for v in gen_reverse]
 
     # ------------------------------------------------------------
-    # 6. Plot 2×(T+1)
+    # 5. Plot 2×(T+1)
     # ------------------------------------------------------------
     fig, axes = plt.subplots(2, T+1, figsize=(2.8*(T+1), 5))
 
     for i in range(T+1):
-        # REAL ROW
-        arr_r = _to_display_np(real_slices[i])
+
+        # ----- REAL FORWARD -----
+        arr_r = _to_display_np(real_forward[i][0])
         axes[0, i].imshow(arr_r, cmap="gray", vmin=0, vmax=1)
         axes[0, i].set_title(f"t={i}", fontsize=9)
         if i == 0:
-            axes[0, i].set_ylabel("Real → Denoised", fontsize=11)
+            axes[0, i].set_ylabel("REAL forward noise", fontsize=11)
         axes[0, i].axis("off")
 
-        # GENERATED ROW
+        # ----- GENERATED REVERSE -----
         arr_g = _to_display_np(gen_slices[i])
         axes[1, i].imshow(arr_g, cmap="gray", vmin=0, vmax=1)
         if i == 0:
-            axes[1, i].set_ylabel("Noise → Generated", fontsize=11)
+            axes[1, i].set_ylabel("Generated reverse", fontsize=11)
         axes[1, i].axis("off")
 
     plt.tight_layout(pad=0.25)
 
     # ------------------------------------------------------------
-    # 7. SAVE & LOG TO COMET (ROBUST)
+    # 6. SAVE & LOG
     # ------------------------------------------------------------
-    path = f"{exp_path}/denoising_trajectory_epoch_{epoch}.png"
+    path = f"{exp_path}/forward_vs_reverse_epoch_{epoch}.png"
     plt.savefig(path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
 
     if os.path.exists(path):
         try:
-            experiment.log_image(path, name=f"denoising_trajectory_epoch_{epoch}")
-            print(f"[INFO] Logged denoising trajectory to Comet: epoch {epoch}")
+            experiment.log_image(path, name=f"forward_vs_reverse_epoch_{epoch}")
+            print(f"[INFO] Logged forward vs reverse trajectory at epoch {epoch}")
         except Exception as e:
             print(f"[WARN] Comet logging failed: {e}")
     else:
-        print("[ERROR] Denoising trajectory image was NOT saved.")
+        print("[ERROR] Trajectory image was NOT saved.")
 
 
 def log_intensity_stats_and_plot(experiment,
@@ -1487,7 +1469,7 @@ def train(args):
                 _apply_low_pass_on_reals, args
             )
             log_intensity_stats_and_plot(experiment, next(x_iter), gen_vols, exp_path, epoch)
-            log_denoising_trajectory_comparison(
+            log_forward_vs_reverse_trajectory(
                 args=args,
                 experiment=experiment,
                 device=device,
@@ -1495,7 +1477,7 @@ def train(args):
                 netG=netG,
                 coeff=coeff,
                 pos_coeff=pos_coeff,
-                real_loader=x_loader,  # use x, y, or z
+                real_loader=x_loader,
                 epoch=epoch,
                 axis=0
             )
