@@ -424,17 +424,17 @@ def log_denoising_trajectory_comparison(
 ):
     """
     2×(T+1) plot:
-    Row 1: REAL → noisy → denoised
-    Row 2: NOISE → denoised (generated)
+    Row 1: REAL → forward noisy → reverse denoised
+    Row 2: NOISE → reverse denoised (generated)
 
-    Generator ALWAYS receives full 3D volumes.
-    Only visualization extracts 2D slices.
+    netG ALWAYS receives full 3D volumes.
+    Only 2D slicing is used for visualization.
     """
 
     T = args.num_timesteps
 
     # ------------------------------------------------------------
-    # 1. Get ONE real 3D volume
+    # 1. Load ONE real 2D image
     # ------------------------------------------------------------
     try:
         batch = next(iter(real_loader))
@@ -442,13 +442,16 @@ def log_denoising_trajectory_comparison(
             batch = batch[0]
         x_real2d = batch[0:1].to(device)  # (1,1,64,64)
     except StopIteration:
+        print("[WARN] Could not fetch real batch for denoising trajectory.")
         return
 
-    # Lift 2D → fake 3D by stacking (for trajectory visualization only)
-    x_real3d = x_real2d.unsqueeze(2).repeat(1, 1, args.image_size, 1, 1)  # (1,1,64,64,64)
+    # Lift 2D → fake 3D stack for trajectory testing
+    x_real3d = x_real2d.unsqueeze(2).repeat(
+        1, 1, args.image_size, 1, 1
+    )  # (1,1,D,H,W)
 
     # ------------------------------------------------------------
-    # 2. Forward diffusion (REAL)
+    # 2. FORWARD DIFFUSION (REAL)
     # ------------------------------------------------------------
     real_forward = [x_real3d.clone()]
     for t in range(T):
@@ -457,7 +460,7 @@ def log_denoising_trajectory_comparison(
         real_forward.append(x_noisy.clone())
 
     # ------------------------------------------------------------
-    # 3. Reverse denoising (REAL)
+    # 3. REVERSE DENOISING (REAL)
     # ------------------------------------------------------------
     real_reverse = [real_forward[-1]]
     x = real_forward[-1]
@@ -475,7 +478,6 @@ def log_denoising_trajectory_comparison(
     # 4. PURE GENERATION (NOISE → denoised)
     # ------------------------------------------------------------
     gen_reverse = []
-
     x = create_random_3d_noise(
         1, args.num_channels,
         args.image_size, args.image_size, args.image_size,
@@ -494,7 +496,7 @@ def log_denoising_trajectory_comparison(
     gen_reverse = gen_reverse[::-1]
 
     # ------------------------------------------------------------
-    # 5. Extract consistent 2D slices FOR DISPLAY ONLY
+    # 5. Extract SAME 2D slice for ALL timesteps
     # ------------------------------------------------------------
     def pick_slice(vol):
         if axis == 0:
@@ -508,9 +510,9 @@ def log_denoising_trajectory_comparison(
     gen_slices  = [pick_slice(v)[0] for v in gen_reverse]
 
     # ------------------------------------------------------------
-    # 6. Plot
+    # 6. Plot 2×(T+1)
     # ------------------------------------------------------------
-    fig, axes = plt.subplots(2, T+1, figsize=(2.6*(T+1), 5))
+    fig, axes = plt.subplots(2, T+1, figsize=(2.8*(T+1), 5))
 
     for i in range(T+1):
         # REAL ROW
@@ -530,14 +532,21 @@ def log_denoising_trajectory_comparison(
 
     plt.tight_layout(pad=0.25)
 
+    # ------------------------------------------------------------
+    # 7. SAVE & LOG TO COMET (ROBUST)
+    # ------------------------------------------------------------
     path = f"{exp_path}/denoising_trajectory_epoch_{epoch}.png"
     plt.savefig(path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
 
-    try:
-        experiment.log_image(path, name=f"denoising_trajectory_epoch_{epoch}")
-    except Exception:
-        pass
+    if os.path.exists(path):
+        try:
+            experiment.log_image(path, name=f"denoising_trajectory_epoch_{epoch}")
+            print(f"[INFO] Logged denoising trajectory to Comet: epoch {epoch}")
+        except Exception as e:
+            print(f"[WARN] Comet logging failed: {e}")
+    else:
+        print("[ERROR] Denoising trajectory image was NOT saved.")
 
 
 def log_intensity_stats_and_plot(experiment,
@@ -1486,9 +1495,9 @@ def train(args):
                 netG=netG,
                 coeff=coeff,
                 pos_coeff=pos_coeff,
-                real_loader=x_loader,   # or y_loader / z_loader
+                real_loader=x_loader,  # use x, y, or z
                 epoch=epoch,
-                axis=0                  # 0=x, 1=y, 2=z
+                axis=0
             )
             structural_descriptors_compare(
                 next(x_iter), gen_vols,
