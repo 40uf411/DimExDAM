@@ -415,78 +415,125 @@ def log_denoising_trajectory_comparison(
     device,
     exp_path: str,
     netG: nn.Module,
-    coeff: DiffusionCoefficients,
-    pos_coeff: PosteriorCoefficients,
+    coeff,
+    pos_coeff,
     real_loader,
     epoch: int,
-    axis: int = 0,    # 0=x, 1=y, 2=z slicing for visualization
+    axis: int = 0,   # 0=x, 1=y, 2=z
     dpi: int = 350
 ):
+    """
+    2×(T+1) plot:
+    Row 1: REAL → noisy → denoised
+    Row 2: NOISE → denoised (generated)
+
+    Generator ALWAYS receives full 3D volumes.
+    Only visualization extracts 2D slices.
+    """
+
     T = args.num_timesteps
+
+    # ------------------------------------------------------------
+    # 1. Get ONE real 3D volume
+    # ------------------------------------------------------------
     try:
         batch = next(iter(real_loader))
         if isinstance(batch, (list, tuple)):
             batch = batch[0]
-        real_img = batch[0:1].to(device)  # (1,C,H,W)
+        x_real2d = batch[0:1].to(device)  # (1,1,64,64)
     except StopIteration:
         return
-    real_forward = []
-    x = real_img
-    real_forward.append(x.clone())
+
+    # Lift 2D → fake 3D by stacking (for trajectory visualization only)
+    x_real3d = x_real2d.unsqueeze(2).repeat(1, 1, args.image_size, 1, 1)  # (1,1,64,64,64)
+
+    # ------------------------------------------------------------
+    # 2. Forward diffusion (REAL)
+    # ------------------------------------------------------------
+    real_forward = [x_real3d.clone()]
     for t in range(T):
         t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
-        x = q_sample(coeff, real_img, t_vec)
-        real_forward.append(x.clone())
+        x_noisy = q_sample(coeff, x_real3d, t_vec)
+        real_forward.append(x_noisy.clone())
+
+    # ------------------------------------------------------------
+    # 3. Reverse denoising (REAL)
+    # ------------------------------------------------------------
     real_reverse = [real_forward[-1]]
-    z = torch.randn(1, args.nz, device=device)
     x = real_forward[-1]
+    z = torch.randn(1, args.nz, device=device)
+
     for t in reversed(range(T)):
         t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
         x0_pred = netG(x, t_vec, z, float(getattr(args, "tanh_temp", 1.0)))
         x = sample_posterior(pos_coeff, x0_pred, x, t_vec)
         real_reverse.append(x.clone())
+
     real_reverse = real_reverse[::-1]
+
+    # ------------------------------------------------------------
+    # 4. PURE GENERATION (NOISE → denoised)
+    # ------------------------------------------------------------
     gen_reverse = []
-    x = create_random_3d_noise(1, args.num_channels, args.image_size, args.image_size, args.image_size, device)
-    if axis == 0:
-        x_2d = x[:, :, 0, :, :]
-    elif axis == 1:
-        x_2d = x[:, :, :, 0, :]
-    else:
-        x_2d = x[:, :, :, :, 0]
-    gen_reverse.append(x_2d.clone())
+
+    x = create_random_3d_noise(
+        1, args.num_channels,
+        args.image_size, args.image_size, args.image_size,
+        device
+    )
+
     z = torch.randn(1, args.nz, device=device)
+    gen_reverse.append(x.clone())
+
     for t in reversed(range(T)):
         t_vec = torch.full((1,), t, dtype=torch.int64, device=device)
         x0_pred = netG(x, t_vec, z, float(getattr(args, "tanh_temp", 1.0)))
         x = sample_posterior(pos_coeff, x0_pred, x, t_vec)
-        if axis == 0:
-            x_2d = x[:, :, 0, :, :]
-        elif axis == 1:
-            x_2d = x[:, :, :, 0, :]
-        else:
-            x_2d = x[:, :, :, :, 0]
-        gen_reverse.append(x_2d.clone())
+        gen_reverse.append(x.clone())
+
     gen_reverse = gen_reverse[::-1]
-    fig, axes = plt.subplots(nrows=2, ncols=T+1, figsize=(2.5*(T+1), 5))
+
+    # ------------------------------------------------------------
+    # 5. Extract consistent 2D slices FOR DISPLAY ONLY
+    # ------------------------------------------------------------
+    def pick_slice(vol):
+        if axis == 0:
+            return vol[:, :, vol.shape[2] // 2, :, :]
+        elif axis == 1:
+            return vol[:, :, :, vol.shape[3] // 2, :]
+        else:
+            return vol[:, :, :, :, vol.shape[4] // 2]
+
+    real_slices = [pick_slice(v)[0] for v in real_reverse]
+    gen_slices  = [pick_slice(v)[0] for v in gen_reverse]
+
+    # ------------------------------------------------------------
+    # 6. Plot
+    # ------------------------------------------------------------
+    fig, axes = plt.subplots(2, T+1, figsize=(2.6*(T+1), 5))
+
     for i in range(T+1):
-        arr_r = _to_display_np(real_reverse[i][0])
-        ax = axes[0, i]
-        ax.imshow(arr_r, cmap="gray", vmin=0, vmax=1)
+        # REAL ROW
+        arr_r = _to_display_np(real_slices[i])
+        axes[0, i].imshow(arr_r, cmap="gray", vmin=0, vmax=1)
+        axes[0, i].set_title(f"t={i}", fontsize=9)
         if i == 0:
-            ax.set_ylabel("Real → Denoised", fontsize=11)
-        ax.set_title(f"t={i}", fontsize=10)
-        ax.axis("off")
-        arr_g = _to_display_np(gen_reverse[i][0])
-        ax = axes[1, i]
-        ax.imshow(arr_g, cmap="gray", vmin=0, vmax=1)
+            axes[0, i].set_ylabel("Real → Denoised", fontsize=11)
+        axes[0, i].axis("off")
+
+        # GENERATED ROW
+        arr_g = _to_display_np(gen_slices[i])
+        axes[1, i].imshow(arr_g, cmap="gray", vmin=0, vmax=1)
         if i == 0:
-            ax.set_ylabel("Noise → Generated", fontsize=11)
-        ax.axis("off")
-    plt.tight_layout(pad=0.3)
+            axes[1, i].set_ylabel("Noise → Generated", fontsize=11)
+        axes[1, i].axis("off")
+
+    plt.tight_layout(pad=0.25)
+
     path = f"{exp_path}/denoising_trajectory_epoch_{epoch}.png"
     plt.savefig(path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
+
     try:
         experiment.log_image(path, name=f"denoising_trajectory_epoch_{epoch}")
     except Exception:
