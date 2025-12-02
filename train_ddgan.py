@@ -1571,25 +1571,25 @@ if __name__ == '__main__':
         add_bool_arg(g, 'centered', True, 'Scale inputs to [-1, 1]. If off, assumes [0, 1].')
         g.add_argument('--data_paths', type=dict, default={
             'x': [
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_00_x0.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_01_x62.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_02_x124.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_03_x186.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_04_x249.tif.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_00_x0.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_01_x62.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_02_x124.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_03_x186.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_yz_04_x249.tif',
             ],
             'y': [
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_00_y0.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_01_y62.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_02_y124.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_03_y186.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_04_y249.tif.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_00_y0.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_01_y62.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_02_y124.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_03_y186.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xz_04_y249.tif',
             ],
             'z': [
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_00_z0.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_01_z62.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_02_z124.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_03_z186.tif.tif',
-                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_04_z249.tif.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_00_z0.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_01_z62.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_02_z124.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_03_z186.tif',
+                '/export/home/aaouf/workspace/images/savonnieres_carbonate/resized_slice_xy_04_z249.tif',
             ],
         }, help='Dict axis->list of TIFF paths.')
         g.add_argument('--crops_per_image', type=int, default=1500, help='Random crops per source image per epoch (per axis).')
